@@ -116,6 +116,8 @@ export type Settings = {
   low_power_alts: boolean;
   alt_fps: number;
   main_fps: number;
+  all_low: boolean;
+  eco_mode: boolean;
   mute_alts: boolean;
   auto_hop: boolean;
   auto_hop_min_players: number;

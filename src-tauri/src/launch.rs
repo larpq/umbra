@@ -345,13 +345,6 @@ mod windows_ui {
     }
 
     /// Brings a client's window to the front.
-    /// Whether the process has opened its main window yet.
-    pub fn has_window(pid: u32) -> bool {
-        let mut f = Find { pid, hwnd: std::ptr::null_mut() };
-        unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
-        !f.hwnd.is_null()
-    }
-
     pub fn focus(pid: u32) -> bool {
         unsafe {
             let mut f = Find { pid, hwnd: std::ptr::null_mut() };
@@ -378,12 +371,9 @@ mod windows_ui {
     pub fn focus(_pid: u32) -> bool {
         false
     }
-    pub fn has_window(_pid: u32) -> bool {
-        false
-    }
 }
 
-pub use windows_ui::{focus, foreground_pid, has_window, idle_ms};
+pub use windows_ui::{focus, foreground_pid, idle_ms};
 
 #[cfg(not(windows))]
 mod win {

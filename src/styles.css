@@ -296,3 +296,6 @@ select.input option { background: #111; }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 18px; }
 .toolbar-label { color: var(--dim); font-size: 12px; margin-right: 6px; }
+
+.eco *, .eco *::before, .eco *::after { backdrop-filter: none !important; animation: none !important; transition: none !important; }
+.eco .dock-blur { box-shadow: none; }

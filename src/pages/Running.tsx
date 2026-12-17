@@ -24,9 +24,9 @@ export default function Running({ instances }: { instances: Instance[] }) {
   const [, tick] = useState(0);
   const [hopping, setHopping] = useState<string | null>(null);
   useEffect(() => {
-    const t = setInterval(() => tick((x) => x + 1), 1000);
+    const t = setInterval(() => tick((x) => x + 1), settings?.eco_mode ? 10000 : 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [settings?.eco_mode]);
 
   // Clients in the same game are shown (and hopped) together.
   const groups = useMemo(() => {

@@ -594,7 +594,8 @@ async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target
         let main = state.main_id();
         state.store.read(|d| {
             (
-                d.settings.low_power_alts && main.is_some() && main != Some(user_id),
+                d.settings.low_power_alts
+                    && (d.settings.all_low || (main.is_some() && main != Some(user_id))),
                 d.settings.alt_fps,
                 d.settings.fps_cap,
             )
@@ -763,20 +764,6 @@ fn release_basic(state: &AppState) {
     let _ = rbxsettings::write_basic(Some(main_fps.clamp(5, 240) as i64), quality.filter(|q| *q > 1));
 }
 
-/// Waits until a new Roblox client (one not in `before`) has opened its
-/// window, then a few seconds more so it has read the settings file.
-async fn wait_until_started(before: &HashSet<u32>) {
-    let mut sys = System::new();
-    for _ in 0..180 {
-        let fresh: Vec<u32> = launch::roblox_pids(&mut sys).into_iter().filter(|p| !before.contains(p)).collect();
-        if fresh.iter().any(|p| launch::has_window(*p)) {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-}
-
 fn update_presence(state: &AppState) {
     let s = state.store.read(|d| d.settings.clone());
     if !s.discord_rpc || s.discord_app_id.trim().is_empty() {
@@ -835,51 +822,57 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
         return Err("Pick at least one account".into());
     }
     let mut warning = prepare_roblox(&state);
-    let (delay, auto_rejoin, follow_main) = state.store.read(|d| {
-        (d.settings.launch_delay_ms, d.settings.auto_rejoin, d.settings.follow_main)
+    let (delay, auto_rejoin, together, lp_on, all_low) = state.store.read(|d| {
+        (
+            d.settings.launch_delay_ms,
+            d.settings.auto_rejoin,
+            d.settings.follow_main,
+            d.settings.low_power_alts,
+            d.settings.all_low,
+        )
     });
 
-    // Main account goes first; with follow-main on, the rest join its server.
+    // Alts go first and the main account last, so the alt frame rate is set
+    // once for all of them and the main gets its own right before it starts.
     let mut order = user_ids.clone();
     let main = state.main_id().filter(|m| order.contains(m));
     if let Some(m) = main {
         order.retain(|x| *x != m);
-        order.insert(0, m);
+        order.push(m);
     }
-    let follow = follow_main
-        && main.is_some()
-        && order.len() > 1
-        && !target.is_private()
-        && !matches!(target, Target::Server { .. });
+    // "Join together": the first client's server becomes everyone's.
+    let together = together && order.len() > 1 && !target.is_private() && !matches!(target, Target::Server { .. });
+    // Main gets a different frame rate than the alts before it.
+    let switch_for_main = lp_on && !all_low && main.is_some() && order.len() > 1;
 
     let total = order.len();
-    let before_main = launch::roblox_pids(&mut System::new());
     let mut results = Vec::new();
-    let mut alt_target = target.clone();
+    let mut next_target = target.clone();
     for (i, id) in order.iter().enumerate() {
-        if i == 1 && follow {
-            let _ = app.emit("toast", "Waiting for your main account to load in…");
+        let is_main = Some(*id) == main;
+        if i == 1 && together {
+            let _ = app.emit("toast", "Waiting for the first client to load in…");
             match wait_for_server(&state, order[0], &target).await {
-                Some(t) => alt_target = t,
+                Some(t) => next_target = t,
                 None => {
-                    let _ = app.emit(
-                        "toast",
-                        "Couldn't see your main account's server, so the others are joining the game normally",
-                    );
+                    let _ = app.emit("toast", "Couldn't see the first client's server, so the rest are joining the game normally");
                 }
             }
-        } else if i > 0 {
+        } else if i > 0 && !(is_main && switch_for_main) {
             tokio::time::sleep(Duration::from_millis(delay.clamp(1000, 60_000))).await;
         }
-        // Don't change Roblox's shared settings file until the main client
-        // has read it.
-        if i == 1 && main.is_some() && state.store.read(|d| d.settings.low_power_alts) {
-            wait_until_started(&before_main).await;
+        if is_main && switch_for_main {
+            // Let the last alt read the alt frame rate, switch to the main's,
+            // and give the file a moment before the main starts.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let (alt_fps, fps_cap) = state.store.read(|d| (d.settings.alt_fps, d.settings.fps_cap));
+            apply_basic_for(&state, false, alt_fps, fps_cap);
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
-        let t = if i == 0 { &target } else { &alt_target };
+        let t = if i == 0 { &target } else { &next_target };
         let r = launch_one(&app, &state, *id, t, auto_rejoin).await;
         let _ = app.emit("launch-progress", (i + 1, total));
-        let failed_main = i == 0 && r.is_err() && follow;
+        let failed_first = i == 0 && r.is_err() && together;
         results.push(LaunchResult {
             user_id: *id,
             ok: r.is_ok(),
@@ -888,8 +881,8 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
         if warning.is_some() {
             break; // without multi-instance only one client can run
         }
-        if failed_main {
-            warning = Some("Your main account couldn't launch, so the others weren't started.".into());
+        if failed_first {
+            warning = Some("The first account couldn't launch, so the others weren't started.".into());
             break;
         }
     }
@@ -1344,7 +1337,9 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         Err(_) => (None, None),
     };
     let alt = main.is_some() && main != Some(user_id);
-    let (low_power, muted) = state.store.read(|d| (d.settings.low_power_alts && alt, d.settings.mute_alts && alt));
+    let (low_power, muted) = state
+        .store
+        .read(|d| (d.settings.low_power_alts && (alt || d.settings.all_low), d.settings.mute_alts && alt));
     state.claimed.lock().unwrap().insert(pid);
     state.instances.lock().unwrap().push(Instance {
         pid,
@@ -1466,7 +1461,9 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
         let mut afk_due: Option<u64> = None;
         let mut afk_warned = false;
         loop {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            // Low-usage mode checks less often.
+            let eco = state.store.read(|d| d.settings.eco_mode);
+            tokio::time::sleep(Duration::from_secs(if eco { 8 } else { 3 })).await;
             tick += 1;
             update_presence(&state);
             check_idle(&app, &state);
@@ -1684,11 +1681,20 @@ fn status(state: S<'_>) -> Status {
 }
 
 fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    let w = match app.get_webview_window("main") {
+        Some(w) => w,
+        // Low-usage mode unloads the window when it's hidden: rebuild it.
+        None => {
+            let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else { return };
+            match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
+                Ok(w) => w,
+                Err(_) => return,
+            }
+        }
+    };
+    let _ = w.show();
+    let _ = w.unminimize();
+    let _ = w.set_focus();
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -1742,12 +1748,14 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    let to_tray = window
+                    let (to_tray, eco) = window
                         .app_handle()
                         .try_state::<Arc<AppState>>()
-                        .map(|s| s.store.read(|d| d.settings.close_to_tray))
-                        .unwrap_or(false);
-                    if to_tray {
+                        .map(|s| s.store.read(|d| (d.settings.close_to_tray, d.settings.eco_mode)))
+                        .unwrap_or((false, false));
+                    // In low-usage mode the window really closes (freeing the
+                    // web view's memory) and Umbra keeps running in the tray.
+                    if to_tray && !eco {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -1823,6 +1831,18 @@ pub fn run() {
             settings_set,
             status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Umbra");
+        .build(tauri::generate_context!())
+        .expect("error while building Umbra")
+        .run(|app, event| {
+            // Closing the last window only quits when not living in the tray.
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+                let to_tray = app
+                    .try_state::<Arc<AppState>>()
+                    .map(|s| s.store.read(|d| d.settings.close_to_tray))
+                    .unwrap_or(false);
+                if to_tray {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

@@ -53,6 +53,11 @@ pub struct Settings {
     pub alt_fps: u32,
     /// Frame rate the main account launches with when low-power alts is on.
     pub main_fps: u32,
+    /// Treat the main like every other account: low power for all.
+    pub all_low: bool,
+    /// Umbra itself uses as little as possible: no effects, slower checks,
+    /// and the window is unloaded when hidden to the tray.
+    pub eco_mode: bool,
     /// Alts start muted (per-client, through Windows' volume mixer).
     pub mute_alts: bool,
     /// Moves the group to a busier server when the main's server drops
@@ -110,6 +115,8 @@ impl Default for Settings {
             low_power_alts: false,
             alt_fps: 30,
             main_fps: 60,
+            all_low: false,
+            eco_mode: false,
             mute_alts: false,
             auto_hop: false,
             auto_hop_min_players: 6,

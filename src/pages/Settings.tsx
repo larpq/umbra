@@ -82,6 +82,9 @@ export default function SettingsPage() {
 
       <h2>Appearance</h2>
       <div className="panel rows">
+        <Row label="Low-usage mode" help="Makes Umbra itself as light as possible: no glass, blur, glow or animation, no popular games feed, slower background checks, and with Close to tray on, closing the window fully unloads it so only the tray icon stays running. Stays pure black.">
+          <Toggle on={s.eco_mode} onChange={(v) => update({ eco_mode: v })} />
+        </Row>
         <Row label="Accent" help="Colour for buttons, toggles and the active dock icon.">
           <div className="flex" style={{ gap: 8 }}>
             {ACCENTS.map(([id, color]) => (
@@ -155,13 +158,18 @@ export default function SettingsPage() {
             {[2000, 4000, 6000, 10000, 15000].map((ms) => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
           </select>
         </Row>
-        <Row label="Others follow main" help="With several accounts, your main account joins first and the rest join its exact server.">
+        <Row label="Join together" help="With several accounts, alts launch first and your main last. Once the first client is in a server, everyone after it joins that exact server.">
           <Toggle on={s.follow_main} onChange={(v) => update({ follow_main: v })} />
         </Row>
         <Row label="Low-power alts" help="Accounts other than your main run at low priority in Windows efficiency mode, with trimmed memory, lowest graphics and a low frame rate. Your main keeps your normal settings.">
           <Toggle on={s.low_power_alts} onChange={(v) => update({ low_power_alts: v })} />
         </Row>
         {s.low_power_alts && (
+          <Row label="Main runs low too" help="Skip the main account's special treatment: every account, main included, runs at low power with the alt frame rate.">
+            <Toggle on={s.all_low} onChange={(v) => update({ all_low: v })} />
+          </Row>
+        )}
+        {s.low_power_alts && !s.all_low && (
           <Row label="Main frame rate" help="Your main launches first with this frame rate. Umbra then locks Roblox's settings file (read-only) with the alt frame rate while alts launch, and unlocks it once every client is closed. While it's locked, Roblox can't save settings you change in-game.">
             <select className="input" value={s.main_fps} onChange={(e) => update({ main_fps: Number(e.target.value) })}>
               {[30, 60, 75, 120, 144, 165, 240].map((f) => <option key={f} value={f}>{f} FPS</option>)}

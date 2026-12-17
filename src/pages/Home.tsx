@@ -5,7 +5,7 @@ import { Avatar, Icon, Spinner, useApp } from "../ui";
 import { GameTile } from "./shared";
 
 export default function Home() {
-  const { accounts, go, play, toast, launching, selected, setAmbient } = useApp();
+  const { accounts, go, play, toast, launching, selected, setAmbient, settings } = useApp();
   const [lib, setLib] = useState<{ favorites: GameRef[]; recents: GameRef[] } | null>(null);
   const [feed, setFeed] = useState<{ personal: Sort[]; popular: Sort[] } | null>(null);
   const [feature, setFeature] = useState<GameDetail | null>(null);
@@ -143,7 +143,7 @@ export default function Home() {
           </div>
         </>
       ) : (
-        [...feed.personal.slice(1), ...feed.popular].map((s) => (
+        [...feed.personal.slice(1), ...(settings?.eco_mode ? [] : feed.popular)].map((s) => (
           <section key={s.id}>
             <h2>{s.title}</h2>
             <div className="rail">

@@ -49,10 +49,12 @@ export default function App() {
   useEffect(() => {
     if (!settings) return;
     const c = document.documentElement.classList;
-    c.toggle("no-glass", !settings.glass);
-    c.toggle("no-motion", !settings.animations);
-    c.toggle("no-magnet", !settings.magnetic);
-    c.toggle("no-spot", !settings.spotlight);
+    const eco = settings.eco_mode;
+    c.toggle("eco", eco);
+    c.toggle("no-glass", eco || !settings.glass);
+    c.toggle("no-motion", eco || !settings.animations);
+    c.toggle("no-magnet", eco || !settings.magnetic);
+    c.toggle("no-spot", eco || !settings.spotlight);
     document.documentElement.dataset.accent = settings.accent;
   }, [settings]);
 
@@ -101,7 +103,7 @@ export default function App() {
     api.instances().then(setInstances);
     const refreshStatus = () => api.status().then((s) => setMulti(s.multi_instance_active)).catch(() => {});
     refreshStatus();
-    const t = setInterval(refreshStatus, 5000);
+    const t = setInterval(refreshStatus, 15000);
     const un = [
       listen<Instance[]>("instances", (e) => setInstances(e.payload)),
       listen<string>("toast", (e) => toast(e.payload)),
@@ -153,8 +155,8 @@ export default function App() {
 
   return (
     <AppCtx.Provider value={ctx}>
-      <div className="ambient" style={{ opacity: ambient && settings?.ambient !== false ? 1 : 0 }}>
-        {ambient && settings?.ambient !== false && <img key={ambient} src={ambient} alt="" />}
+      <div className="ambient" style={{ opacity: ambient && settings?.ambient !== false && !settings?.eco_mode ? 1 : 0 }}>
+        {ambient && settings?.ambient !== false && !settings?.eco_mode && <img key={ambient} src={ambient} alt="" />}
       </div>
       <div className="app">
         <header className="titlebar" data-tauri-drag-region>
@@ -201,7 +203,7 @@ export default function App() {
             badge: n.page === "running" ? instances.length : undefined,
           }))}
           active={activeNav}
-          liquid={settings ? settings.glass && settings.dock_magnify && settings.animations : true}
+          liquid={settings ? settings.glass && settings.dock_magnify && settings.animations && !settings.eco_mode : true}
           onPick={(id) => {
             if (id !== "home" && id !== "discover" && id !== "game") setAmbient(null);
             setRoute({ page: id } as Route);
