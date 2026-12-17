@@ -413,12 +413,18 @@ fn prepare_roblox(state: &AppState) -> Option<String> {
     let mut warning = None;
     if settings.multi_instance && !launch::multi_instance_active() {
         match launch::enable_multi_instance() {
-            Ok(true) => {}
-            Ok(false) => {
-                launch::disable_multi_instance();
-                warning = Some(
-                    "Close every Roblox window once so multi-instance can switch on.".to_string(),
-                );
+            Ok(launch::Lock::Owned) => {}
+            Ok(launch::Lock::HeldElsewhere) => {
+                let mut sys = System::new();
+                if !launch::roblox_pids(&mut sys).is_empty() {
+                    // A client opened before Umbra owns the lock, so new
+                    // clients would replace it instead of running alongside.
+                    warning = Some(
+                        "A Roblox window that was open before Umbra is blocking multi-instance. Close all Roblox windows once, then launch again.".to_string(),
+                    );
+                }
+                // Otherwise another app (e.g. a bootstrapper with its own
+                // multi-instance option) holds the lock, which works too.
             }
             Err(err) => warning = Some(err.to_string()),
         }
@@ -676,10 +682,11 @@ fn settings_set(state: S<'_>, settings: Settings) -> Res<Option<String>> {
     let _ = rbxsettings::apply_flags(&settings);
     if settings.multi_instance && !launch::multi_instance_active() {
         let mut sys = System::new();
-        if launch::roblox_pids(&mut sys).is_empty() {
-            let _ = launch::enable_multi_instance();
-        } else {
-            return Ok(Some("Multi-instance turns on once every Roblox window is closed.".into()));
+        let running = !launch::roblox_pids(&mut sys).is_empty();
+        if let Ok(launch::Lock::HeldElsewhere) = launch::enable_multi_instance() {
+            if running {
+                return Ok(Some("Multi-instance turns on once every Roblox window is closed.".into()));
+            }
         }
     }
     Ok(None)
@@ -692,11 +699,21 @@ struct Status {
 }
 
 #[tauri::command]
-fn status() -> Status {
+fn status(state: S<'_>) -> Status {
     let mut sys = System::new();
+    let running = launch::roblox_pids(&mut sys).len();
+    let wanted = state.store.read(|d| d.settings.multi_instance);
+    let mut active = launch::multi_instance_active();
+    if wanted && !active {
+        // Retry quietly, e.g. after the user closed an old Roblox window.
+        if let Ok(lock) = launch::enable_multi_instance() {
+            active = matches!(lock, launch::Lock::Owned)
+                || (matches!(lock, launch::Lock::HeldElsewhere) && running == 0);
+        }
+    }
     Status {
-        multi_instance_active: launch::multi_instance_active(),
-        roblox_running: launch::roblox_pids(&mut sys).len(),
+        multi_instance_active: active,
+        roblox_running: running,
     }
 }
 

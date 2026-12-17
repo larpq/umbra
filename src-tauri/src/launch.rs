@@ -90,7 +90,13 @@ mod win {
     use winreg::RegKey;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const SINGLETON_NAMES: [&str; 2] = ["ROBLOX_singletonEvent", "ROBLOX_singletonMutex"];
+    /// Roblox checks this mutex at startup. Holding it first lets more
+    /// clients start. (Same approach as Bloxstrap/Fishstrap's watcher.)
+    const SINGLETON_MUTEX: &str = "ROBLOX_singletonMutex";
+    /// Older multi-instance tools also hold this name. Best effort only:
+    /// newer clients create it as an event, so it may already exist with
+    /// another type, which is fine.
+    const SINGLETON_EXTRA: &str = "ROBLOX_singletonEvent";
 
     static HELD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
@@ -98,26 +104,49 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// Returns Ok(true) if we now hold the singleton, Ok(false) if Roblox
-    /// already owns it (a client was open before multi-instance was enabled).
-    pub fn enable_multi_instance() -> Result<bool> {
+    pub enum Lock {
+        /// We own the lock: any number of clients can start.
+        Owned,
+        /// Another tool (e.g. a bootstrapper's watcher) or an open Roblox
+        /// client already holds it.
+        HeldElsewhere,
+    }
+
+    fn create(name: &str) -> (Option<HANDLE>, bool) {
+        let w = wide(name);
+        let h: HANDLE = unsafe { CreateMutexW(std::ptr::null(), 1, w.as_ptr()) };
+        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if h.is_null() {
+            // The name exists as a different kind of object.
+            (None, true)
+        } else {
+            (Some(h), existed)
+        }
+    }
+
+    pub fn enable_multi_instance() -> Result<Lock> {
         let mut held = HELD.lock().unwrap();
         if !held.is_empty() {
-            return Ok(true);
+            return Ok(Lock::Owned);
         }
-        let mut clean = true;
-        for name in SINGLETON_NAMES {
-            let w = wide(name);
-            let h: HANDLE = unsafe { CreateMutexW(std::ptr::null(), 1, w.as_ptr()) };
-            if h.is_null() {
-                return Err(anyhow!("Couldn't enable multi-instance"));
-            }
-            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-                clean = false;
-            }
-            held.push(h as usize);
+        let (main, existed) = create(SINGLETON_MUTEX);
+        let Some(main) = main else {
+            return Ok(Lock::HeldElsewhere);
+        };
+        if existed {
+            // Someone else owns it; our handle would only keep it alive.
+            unsafe { CloseHandle(main) };
+            return Ok(Lock::HeldElsewhere);
         }
-        Ok(clean)
+        held.push(main as usize);
+        match create(SINGLETON_EXTRA) {
+            (Some(extra), false) => held.push(extra as usize),
+            (Some(extra), true) => unsafe {
+                CloseHandle(extra);
+            },
+            (None, _) => {}
+        }
+        Ok(Lock::Owned)
     }
 
     pub fn disable_multi_instance() {
@@ -197,8 +226,13 @@ mod win {
 #[cfg(not(windows))]
 mod win {
     use super::*;
-    pub fn enable_multi_instance() -> Result<bool> {
-        Ok(true)
+    pub enum Lock {
+        Owned,
+        #[allow(dead_code)]
+        HeldElsewhere,
+    }
+    pub fn enable_multi_instance() -> Result<Lock> {
+        Ok(Lock::Owned)
     }
     pub fn disable_multi_instance() {}
     pub fn multi_instance_active() -> bool {
@@ -210,4 +244,4 @@ mod win {
     pub fn set_priority(_pid: u32, _level: &str) {}
 }
 
-pub use win::{disable_multi_instance, enable_multi_instance, multi_instance_active, set_priority, spawn};
+pub use win::{disable_multi_instance, enable_multi_instance, multi_instance_active, set_priority, spawn, Lock};
