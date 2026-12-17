@@ -1,0 +1,760 @@
+mod launch;
+mod login;
+mod rbxsettings;
+mod roblox;
+mod secret;
+mod store;
+
+use launch::Target;
+use roblox::Api;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use store::{now, Account, GameRef, Settings, Store};
+use sysinfo::System;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type Res<T> = std::result::Result<T, String>;
+
+fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Instance {
+    pub pid: u32,
+    pub user_id: u64,
+    pub username: String,
+    pub target: Target,
+    pub place_name: Option<String>,
+    pub place_icon: Option<String>,
+    pub started_at: u64,
+    pub auto_rejoin: bool,
+}
+
+pub struct AppState {
+    store: Store,
+    api: Api,
+    instances: Mutex<Vec<Instance>>,
+    claimed: Mutex<HashSet<u32>>,
+    rejoins: Mutex<HashMap<u64, Vec<u64>>>,
+    heads: Mutex<HashMap<u64, String>>,
+    multi_warning: Mutex<bool>,
+}
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+impl AppState {
+    fn cookie(&self, user_id: u64) -> Res<String> {
+        let enc = self
+            .store
+            .read(|d| d.accounts.iter().find(|a| a.user_id == user_id).map(|a| a.cookie.clone()))
+            .ok_or("Account not found")?;
+        secret::decrypt(&enc).map_err(e)
+    }
+
+    fn mark_valid(&self, user_id: u64, valid: bool) {
+        let _ = self.store.write(|d| {
+            if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user_id) {
+                a.valid = valid;
+            }
+        });
+    }
+
+    fn emit_instances(&self, app: &AppHandle) {
+        let list = self.instances.lock().unwrap().clone();
+        let _ = app.emit("instances", list);
+    }
+}
+
+// ---- Accounts -------------------------------------------------------------
+
+#[derive(Serialize)]
+struct AccountView {
+    user_id: u64,
+    username: String,
+    display_name: String,
+    alias: Option<String>,
+    added_at: u64,
+    last_used: Option<u64>,
+    valid: bool,
+    headshot: Option<String>,
+}
+
+#[tauri::command]
+async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
+    let accounts: Vec<Account> = state.store.read(|d| d.accounts.clone());
+    let missing: Vec<u64> = {
+        let heads = state.heads.lock().unwrap();
+        accounts
+            .iter()
+            .map(|a| a.user_id)
+            .filter(|id| !heads.contains_key(id))
+            .collect()
+    };
+    if !missing.is_empty() {
+        let got = state.api.headshots(&missing).await;
+        state.heads.lock().unwrap().extend(got);
+    }
+    let heads = state.heads.lock().unwrap();
+    Ok(accounts
+        .into_iter()
+        .map(|a| AccountView {
+            headshot: heads.get(&a.user_id).cloned(),
+            user_id: a.user_id,
+            username: a.username,
+            display_name: a.display_name,
+            alias: a.alias,
+            added_at: a.added_at,
+            last_used: a.last_used,
+            valid: a.valid,
+        })
+        .collect())
+}
+
+async fn save_cookie(state: &AppState, cookie: &str) -> Res<u64> {
+    let cookie = cookie.trim().trim_start_matches(".ROBLOSECURITY=").trim();
+    if cookie.is_empty() {
+        return Err("That cookie is empty".into());
+    }
+    let user = state.api.authenticated_user(cookie).await.map_err(e)?;
+    if user.id == 0 {
+        return Err("Roblox didn't recognise that session".into());
+    }
+    let enc = secret::encrypt(cookie).map_err(e)?;
+    state
+        .store
+        .write(|d| {
+            if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user.id) {
+                a.cookie = enc;
+                a.username = user.name.clone();
+                a.display_name = user.display_name.clone();
+                a.valid = true;
+            } else {
+                d.accounts.push(Account {
+                    user_id: user.id,
+                    username: user.name.clone(),
+                    display_name: user.display_name.clone(),
+                    alias: None,
+                    cookie: enc,
+                    added_at: now(),
+                    last_used: None,
+                    valid: true,
+                });
+            }
+        })
+        .map_err(e)?;
+    Ok(user.id)
+}
+
+#[tauri::command]
+async fn account_sign_in(app: AppHandle, state: S<'_>) -> Res<u64> {
+    let cookie = login::sign_in(app).await.map_err(e)?;
+    save_cookie(&state, &cookie).await
+}
+
+#[tauri::command]
+async fn account_add_cookie(state: S<'_>, cookie: String) -> Res<u64> {
+    save_cookie(&state, &cookie).await
+}
+
+#[tauri::command]
+fn account_remove(state: S<'_>, user_id: u64) -> Res<()> {
+    state
+        .store
+        .write(|d| d.accounts.retain(|a| a.user_id != user_id))
+        .map_err(e)
+}
+
+#[tauri::command]
+fn account_set_alias(state: S<'_>, user_id: u64, alias: Option<String>) -> Res<()> {
+    let alias = alias.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    state
+        .store
+        .write(|d| {
+            if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user_id) {
+                a.alias = alias;
+            }
+        })
+        .map_err(e)
+}
+
+#[tauri::command]
+fn account_move(state: S<'_>, user_id: u64, to: usize) -> Res<()> {
+    state
+        .store
+        .write(|d| {
+            if let Some(i) = d.accounts.iter().position(|a| a.user_id == user_id) {
+                let a = d.accounts.remove(i);
+                let to = to.min(d.accounts.len());
+                d.accounts.insert(to, a);
+            }
+        })
+        .map_err(e)
+}
+
+/// Re-checks every account's session and refreshes names.
+#[tauri::command]
+async fn accounts_check(state: S<'_>) -> Res<()> {
+    let ids: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
+    for id in ids {
+        let Ok(cookie) = state.cookie(id) else {
+            state.mark_valid(id, false);
+            continue;
+        };
+        match state.api.authenticated_user(&cookie).await {
+            Ok(u) if u.id == id => {
+                let _ = state.store.write(|d| {
+                    if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == id) {
+                        a.valid = true;
+                        a.username = u.name;
+                        a.display_name = u.display_name;
+                    }
+                });
+            }
+            Ok(_) => state.mark_valid(id, false),
+            Err(err) if err.to_string().contains("expired") => state.mark_valid(id, false),
+            Err(_) => {} // network trouble: leave as is
+        }
+    }
+    state.heads.lock().unwrap().clear();
+    Ok(())
+}
+
+#[tauri::command]
+async fn friends_online(state: S<'_>, user_id: u64) -> Res<Vec<roblox::Friend>> {
+    let cookie = state.cookie(user_id)?;
+    state.api.friends_online(user_id, &cookie).await.map_err(e)
+}
+
+// ---- Avatar ---------------------------------------------------------------
+
+#[tauri::command]
+async fn outfits_list(state: S<'_>, user_id: u64) -> Res<Vec<roblox::Outfit>> {
+    let cookie = state.cookie(user_id)?;
+    state.api.outfits(user_id, &cookie).await.map_err(e)
+}
+
+#[tauri::command]
+async fn outfit_wear(state: S<'_>, user_id: u64, outfit_id: u64) -> Res<()> {
+    let cookie = state.cookie(user_id)?;
+    state.api.wear_outfit(outfit_id, &cookie).await.map_err(e)
+}
+
+#[tauri::command]
+async fn avatar_render(state: S<'_>, user_id: u64) -> Res<Option<String>> {
+    Ok(state.api.avatar_render(user_id).await)
+}
+
+// ---- Games ----------------------------------------------------------------
+
+#[tauri::command]
+async fn games_search(state: S<'_>, query: String) -> Res<Vec<roblox::GameCard>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    // A bare place ID or game link jumps straight to that game.
+    if let Some(pid) = parse_place_id(q) {
+        if let Ok(g) = state.api.game_detail(pid).await {
+            return Ok(vec![roblox::GameCard {
+                universe_id: g.universe_id,
+                place_id: g.place_id,
+                name: g.name,
+                creator: g.creator,
+                playing: g.playing,
+                likes: 0,
+                dislikes: 0,
+                icon: g.icon,
+            }]);
+        }
+    }
+    state.api.search_games(q).await.map_err(e)
+}
+
+#[tauri::command]
+async fn game_detail(state: S<'_>, place_id: u64) -> Res<roblox::GameDetail> {
+    state.api.game_detail(place_id).await.map_err(e)
+}
+
+#[tauri::command]
+async fn game_servers(state: S<'_>, place_id: u64, cursor: Option<String>) -> Res<roblox::ServerPage> {
+    state.api.servers(place_id, cursor).await.map_err(e)
+}
+
+#[tauri::command]
+async fn game_icons(state: S<'_>, universe_ids: Vec<u64>) -> Res<HashMap<u64, String>> {
+    Ok(state.api.game_icons(&universe_ids).await)
+}
+
+#[derive(Serialize)]
+struct Library {
+    favorites: Vec<GameRef>,
+    recents: Vec<GameRef>,
+}
+
+#[tauri::command]
+fn library(state: S<'_>) -> Library {
+    state.store.read(|d| Library {
+        favorites: d.favorites.clone(),
+        recents: d.recents.clone(),
+    })
+}
+
+#[tauri::command]
+fn favorite_set(state: S<'_>, game: GameRef, on: bool) -> Res<()> {
+    state
+        .store
+        .write(|d| {
+            d.favorites.retain(|g| g.place_id != game.place_id);
+            if on {
+                d.favorites.insert(0, GameRef { at: now(), ..game });
+            }
+        })
+        .map_err(e)
+}
+
+#[tauri::command]
+fn recent_remove(state: S<'_>, place_id: u64) -> Res<()> {
+    state
+        .store
+        .write(|d| d.recents.retain(|g| g.place_id != place_id))
+        .map_err(e)
+}
+
+fn parse_place_id(s: &str) -> Option<u64> {
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
+    let re = regex::Regex::new(r"roblox\.com/(?:[a-z]{2}/)?games/(\d+)").ok()?;
+    re.captures(s).and_then(|c| c[1].parse().ok())
+}
+
+/// Turns anything a user might paste (place ID, game link, private server
+/// link, server join link, profile link) into a launch target.
+#[tauri::command]
+async fn resolve_link(state: S<'_>, input: String) -> Res<Target> {
+    let s = input.trim();
+    let grab = |pat: &str| -> Option<String> {
+        regex::Regex::new(pat)
+            .ok()?
+            .captures(s)
+            .map(|c| c[1].to_string())
+    };
+
+    if let Some(code) = grab(r"privateServerLinkCode=([A-Za-z0-9_-]+)") {
+        if let Some(pid) = parse_place_id(s) {
+            return Ok(Target::Private { place_id: pid, link_code: code });
+        }
+    }
+    if let (Some(pid), Some(job)) = (
+        grab(r"[?&]placeId=(\d+)"),
+        grab(r"[?&]gameInstanceId=([0-9a-fA-F-]{36})"),
+    ) {
+        return Ok(Target::Server { place_id: pid.parse().map_err(e)?, job_id: job });
+    }
+    if let Some(code) = grab(r"share\?code=([A-Za-z0-9]+)") {
+        if s.contains("type=Server") {
+            let (v, _) = state
+                .api
+                .send(
+                    reqwest::Method::POST,
+                    "https://apis.roblox.com/sharelinks/v1/resolve-link",
+                    // Any saved account can resolve a share link.
+                    &first_cookie(&state)?,
+                    Some(serde_json::json!({ "linkId": code, "linkType": "Server" })),
+                )
+                .await
+                .map_err(e)?;
+            let d = &v["privateServerInviteData"];
+            let pid = d["placeId"].as_u64().ok_or("That share link has expired")?;
+            let lc = d["linkCode"]
+                .as_str()
+                .or_else(|| d["privateServerLinkCode"].as_str())
+                .ok_or("That share link has expired")?;
+            return Ok(Target::Private { place_id: pid, link_code: lc.to_string() });
+        }
+    }
+    if let Some(uid) = grab(r"roblox\.com/(?:[a-z]{2}/)?users/(\d+)") {
+        return Ok(Target::Follow { user_id: uid.parse().map_err(e)? });
+    }
+    if let Some(pid) = parse_place_id(s) {
+        return Ok(Target::Game { place_id: pid });
+    }
+    Err("Paste a game link, place ID, private server link or profile link".into())
+}
+
+fn first_cookie(state: &AppState) -> Res<String> {
+    let id = state
+        .store
+        .read(|d| d.accounts.iter().find(|a| a.valid).map(|a| a.user_id))
+        .ok_or("Add an account first")?;
+    state.cookie(id)
+}
+
+// ---- Launching ------------------------------------------------------------
+
+#[derive(Serialize)]
+struct LaunchResult {
+    user_id: u64,
+    ok: bool,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LaunchReport {
+    results: Vec<LaunchResult>,
+    warning: Option<String>,
+}
+
+fn prepare_roblox(state: &AppState) -> Option<String> {
+    let settings = state.store.read(|d| d.settings.clone());
+    let mut warning = None;
+    if settings.multi_instance && !launch::multi_instance_active() {
+        match launch::enable_multi_instance() {
+            Ok(true) => {}
+            Ok(false) => {
+                launch::disable_multi_instance();
+                warning = Some(
+                    "Close every Roblox window once so multi-instance can switch on.".to_string(),
+                );
+            }
+            Err(err) => warning = Some(err.to_string()),
+        }
+    }
+    let _ = rbxsettings::apply_flags(&settings);
+    if let Some(cap) = settings.fps_cap {
+        let mut sys = System::new();
+        if launch::roblox_pids(&mut sys).is_empty() {
+            let _ = rbxsettings::apply_fps_cap(cap);
+        }
+    }
+    *state.multi_warning.lock().unwrap() = warning.is_some();
+    warning
+}
+
+async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target: &Target, auto_rejoin: bool) -> Res<()> {
+    let cookie = state.cookie(user_id)?;
+    let ticket = match state.api.auth_ticket(&cookie).await {
+        Ok(t) => t,
+        Err(err) => {
+            if err.to_string().contains("expired") {
+                state.mark_valid(user_id, false);
+            }
+            return Err(err.to_string());
+        }
+    };
+    let mut sys = System::new();
+    let before = launch::roblox_pids(&mut sys);
+    launch::spawn(&launch::launch_uri(&ticket, target)).map_err(e)?;
+
+    let username = state
+        .store
+        .write(|d| {
+            d.accounts.iter_mut().find(|a| a.user_id == user_id).map(|a| {
+                a.last_used = Some(now());
+                a.alias.clone().unwrap_or_else(|| a.username.clone())
+            })
+        })
+        .map_err(e)?
+        .unwrap_or_default();
+
+    let app = app.clone();
+    let state = state.clone();
+    let target = target.clone();
+    tauri::async_runtime::spawn(async move {
+        track_new_client(app, state, before, user_id, username, target, auto_rejoin).await;
+    });
+    Ok(())
+}
+
+/// Waits for the client we just started to appear and records it.
+async fn track_new_client(
+    app: AppHandle,
+    state: Arc<AppState>,
+    before: HashSet<u32>,
+    user_id: u64,
+    username: String,
+    target: Target,
+    auto_rejoin: bool,
+) {
+    let mut sys = System::new();
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now_pids = launch::roblox_pids(&mut sys);
+        let pid = {
+            let mut claimed = state.claimed.lock().unwrap();
+            let mut fresh: Vec<(u64, u32)> = now_pids
+                .iter()
+                .filter(|p| !before.contains(p) && !claimed.contains(p))
+                .map(|p| {
+                    let st = sys
+                        .process(sysinfo::Pid::from_u32(*p))
+                        .map(|pr| pr.start_time())
+                        .unwrap_or(u64::MAX);
+                    (st, *p)
+                })
+                .collect();
+            fresh.sort();
+            let pid = fresh.first().map(|(_, p)| *p);
+            if let Some(p) = pid {
+                claimed.insert(p);
+            }
+            pid
+        };
+        let Some(pid) = pid else { continue };
+
+        let priority = state.store.read(|d| d.settings.priority.clone());
+        launch::set_priority(pid, &priority);
+
+        let (place_name, place_icon) = match target.place_id() {
+            Some(pid) => match state.api.game_detail(pid).await {
+                Ok(g) => {
+                    let gr = GameRef {
+                        place_id: g.place_id,
+                        universe_id: Some(g.universe_id),
+                        name: g.name.clone(),
+                        icon: g.icon.clone(),
+                        at: now(),
+                    };
+                    let _ = state.store.write(|d| {
+                        d.recents.retain(|r| r.place_id != gr.place_id);
+                        d.recents.insert(0, gr);
+                        d.recents.truncate(24);
+                    });
+                    (Some(g.name), g.icon)
+                }
+                Err(_) => (None, None),
+            },
+            None => (None, None),
+        };
+
+        state.instances.lock().unwrap().push(Instance {
+            pid,
+            user_id,
+            username,
+            target,
+            place_name,
+            place_icon,
+            started_at: store::now(),
+            auto_rejoin,
+        });
+        state.emit_instances(&app);
+        let _ = app.emit("library-changed", ());
+        return;
+    }
+}
+
+#[tauri::command]
+async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target) -> Res<LaunchReport> {
+    if user_ids.is_empty() {
+        return Err("Pick at least one account".into());
+    }
+    let state: Arc<AppState> = state.inner().clone();
+    let warning = prepare_roblox(&state);
+    let (delay, auto_rejoin) = state.store.read(|d| (d.settings.launch_delay_ms, d.settings.auto_rejoin));
+    let mut results = Vec::new();
+    for (i, id) in user_ids.iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(Duration::from_millis(delay.clamp(1000, 60_000))).await;
+        }
+        let r = launch_one(&app, &state, *id, &target, auto_rejoin).await;
+        let _ = app.emit("launch-progress", (i + 1, user_ids.len()));
+        results.push(LaunchResult {
+            user_id: *id,
+            ok: r.is_ok(),
+            error: r.err(),
+        });
+        if warning.is_some() {
+            break; // without multi-instance only one client can run
+        }
+    }
+    Ok(LaunchReport { results, warning })
+}
+
+#[tauri::command]
+fn instances_list(state: S<'_>) -> Vec<Instance> {
+    state.instances.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn instance_kill(app: AppHandle, state: S<'_>, pid: u32) -> bool {
+    state.instances.lock().unwrap().retain(|i| i.pid != pid);
+    let ok = launch::kill(pid);
+    state.emit_instances(&app);
+    ok
+}
+
+#[tauri::command]
+fn instances_kill_all(app: AppHandle, state: S<'_>) {
+    let pids: Vec<u32> = state.instances.lock().unwrap().drain(..).map(|i| i.pid).collect();
+    let mut sys = System::new();
+    for pid in pids.into_iter().chain(launch::roblox_pids(&mut sys)) {
+        launch::kill(pid);
+    }
+    state.emit_instances(&app);
+}
+
+#[tauri::command]
+fn instance_set_rejoin(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
+    if let Some(i) = state.instances.lock().unwrap().iter_mut().find(|i| i.pid == pid) {
+        i.auto_rejoin = on;
+    }
+    state.emit_instances(&app);
+}
+
+/// Background loop: notices closed or crashed clients and rejoins them when
+/// auto-rejoin is on (at most 5 times in 10 minutes per account).
+fn start_watcher(app: AppHandle, state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut sys = System::new();
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let alive = launch::roblox_pids(&mut sys);
+            let dead: Vec<Instance> = {
+                let mut list = state.instances.lock().unwrap();
+                let (dead, live): (Vec<_>, Vec<_>) =
+                    list.drain(..).partition(|i| !alive.contains(&i.pid));
+                *list = live;
+                dead
+            };
+            state.claimed.lock().unwrap().retain(|p| alive.contains(p));
+            if dead.is_empty() {
+                continue;
+            }
+            state.emit_instances(&app);
+            for inst in dead.into_iter().filter(|i| i.auto_rejoin) {
+                let allowed = {
+                    let mut r = state.rejoins.lock().unwrap();
+                    let v = r.entry(inst.user_id).or_default();
+                    let t = now();
+                    v.retain(|x| t - *x < 600);
+                    if v.len() < 5 {
+                        v.push(t);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !allowed {
+                    let _ = app.emit("toast", format!("Stopped rejoining {} after 5 tries", inst.username));
+                    continue;
+                }
+                let app = app.clone();
+                let state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    let _ = app.emit("toast", format!("Rejoining {}", inst.username));
+                    if let Err(err) = launch_one(&app, &state, inst.user_id, &inst.target, true).await {
+                        let _ = app.emit("toast", format!("Rejoin failed for {}: {err}", inst.username));
+                    }
+                });
+            }
+        }
+    });
+}
+
+// ---- Settings -------------------------------------------------------------
+
+#[tauri::command]
+fn settings_get(state: S<'_>) -> Settings {
+    state.store.read(|d| d.settings.clone())
+}
+
+#[tauri::command]
+fn settings_set(state: S<'_>, settings: Settings) -> Res<Option<String>> {
+    let was_multi = state.store.read(|d| d.settings.multi_instance);
+    state
+        .store
+        .write(|d| d.settings = settings.clone())
+        .map_err(e)?;
+    if was_multi && !settings.multi_instance {
+        launch::disable_multi_instance();
+    }
+    // Write Roblox flags right away so a client started elsewhere picks them up too.
+    let _ = rbxsettings::apply_flags(&settings);
+    if settings.multi_instance && !launch::multi_instance_active() {
+        let mut sys = System::new();
+        if launch::roblox_pids(&mut sys).is_empty() {
+            let _ = launch::enable_multi_instance();
+        } else {
+            return Ok(Some("Multi-instance turns on once every Roblox window is closed.".into()));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Serialize)]
+struct Status {
+    multi_instance_active: bool,
+    roblox_running: usize,
+}
+
+#[tauri::command]
+fn status() -> Status {
+    let mut sys = System::new();
+    Status {
+        multi_instance_active: launch::multi_instance_active(),
+        roblox_running: launch::roblox_pids(&mut sys).len(),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir().expect("data dir");
+            let state = Arc::new(AppState {
+                store: Store::load(dir),
+                api: Api::new(),
+                instances: Mutex::new(Vec::new()),
+                claimed: Mutex::new(HashSet::new()),
+                rejoins: Mutex::new(HashMap::new()),
+                heads: Mutex::new(HashMap::new()),
+                multi_warning: Mutex::new(false),
+            });
+            // Grab the Roblox singleton early, before any client starts.
+            if state.store.read(|d| d.settings.multi_instance) {
+                let mut sys = System::new();
+                if launch::roblox_pids(&mut sys).is_empty() {
+                    let _ = launch::enable_multi_instance();
+                }
+            }
+            start_watcher(app.handle().clone(), state.clone());
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            accounts_list,
+            account_sign_in,
+            account_add_cookie,
+            account_remove,
+            account_set_alias,
+            account_move,
+            accounts_check,
+            friends_online,
+            outfits_list,
+            outfit_wear,
+            avatar_render,
+            games_search,
+            game_detail,
+            game_servers,
+            game_icons,
+            library,
+            favorite_set,
+            recent_remove,
+            resolve_link,
+            launch,
+            instances_list,
+            instance_kill,
+            instances_kill_all,
+            instance_set_rejoin,
+            settings_get,
+            settings_set,
+            status,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Umbra");
+}

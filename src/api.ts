@@ -1,0 +1,144 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type Account = {
+  user_id: number;
+  username: string;
+  display_name: string;
+  alias: string | null;
+  added_at: number;
+  last_used: number | null;
+  valid: boolean;
+  headshot: string | null;
+};
+
+export type GameCard = {
+  universe_id: number;
+  place_id: number;
+  name: string;
+  creator: string;
+  playing: number;
+  likes: number;
+  dislikes: number;
+  icon: string | null;
+};
+
+export type GameDetail = {
+  universe_id: number;
+  place_id: number;
+  name: string;
+  description: string;
+  creator: string;
+  playing: number;
+  visits: number;
+  favorites: number;
+  max_players: number;
+  genre: string;
+  icon: string | null;
+  banner: string | null;
+};
+
+export type GameRef = {
+  place_id: number;
+  universe_id: number | null;
+  name: string;
+  icon: string | null;
+  at: number;
+};
+
+export type Server = {
+  id: string;
+  playing: number;
+  max_players: number;
+  ping: number | null;
+  fps: number | null;
+};
+
+export type Target =
+  | { kind: "game"; place_id: number }
+  | { kind: "server"; place_id: number; job_id: string }
+  | { kind: "follow"; user_id: number }
+  | { kind: "private"; place_id: number; link_code: string };
+
+export type Instance = {
+  pid: number;
+  user_id: number;
+  username: string;
+  target: Target;
+  place_name: string | null;
+  place_icon: string | null;
+  started_at: number;
+  auto_rejoin: boolean;
+};
+
+export type Outfit = { id: number; name: string; thumb: string | null };
+
+export type Friend = {
+  user_id: number;
+  name: string;
+  display_name: string;
+  headshot: string | null;
+  presence: number;
+  location: string;
+  place_id: number | null;
+  job_id: string | null;
+};
+
+export type Settings = {
+  multi_instance: boolean;
+  launch_delay_ms: number;
+  auto_rejoin: boolean;
+  priority: "below_normal" | "normal" | "above_normal" | "high";
+  fps_cap: number | null;
+  renderer: "auto" | "d3d11" | "vulkan" | "opengl";
+  msaa: number | null;
+  texture_quality: number | null;
+  quality_level: number | null;
+  disable_grass: boolean;
+  gray_sky: boolean;
+  exclusive_fullscreen: boolean;
+  disable_dpi_scale: boolean;
+  low_detail_geometry: boolean;
+  pause_voxelizer: boolean;
+};
+
+export type LaunchReport = {
+  results: { user_id: number; ok: boolean; error: string | null }[];
+  warning: string | null;
+};
+
+export const api = {
+  accounts: () => invoke<Account[]>("accounts_list"),
+  signIn: () => invoke<number>("account_sign_in"),
+  addCookie: (cookie: string) => invoke<number>("account_add_cookie", { cookie }),
+  removeAccount: (userId: number) => invoke<void>("account_remove", { userId }),
+  setAlias: (userId: number, alias: string | null) => invoke<void>("account_set_alias", { userId, alias }),
+  moveAccount: (userId: number, to: number) => invoke<void>("account_move", { userId, to }),
+  checkAccounts: () => invoke<void>("accounts_check"),
+  friends: (userId: number) => invoke<Friend[]>("friends_online", { userId }),
+  outfits: (userId: number) => invoke<Outfit[]>("outfits_list", { userId }),
+  wear: (userId: number, outfitId: number) => invoke<void>("outfit_wear", { userId, outfitId }),
+  avatar: (userId: number) => invoke<string | null>("avatar_render", { userId }),
+  search: (query: string) => invoke<GameCard[]>("games_search", { query }),
+  game: (placeId: number) => invoke<GameDetail>("game_detail", { placeId }),
+  servers: (placeId: number, cursor: string | null) =>
+    invoke<{ servers: Server[]; next: string | null }>("game_servers", { placeId, cursor }),
+  library: () => invoke<{ favorites: GameRef[]; recents: GameRef[] }>("library"),
+  setFavorite: (game: GameRef, on: boolean) => invoke<void>("favorite_set", { game, on }),
+  removeRecent: (placeId: number) => invoke<void>("recent_remove", { placeId }),
+  resolveLink: (input: string) => invoke<Target>("resolve_link", { input }),
+  launch: (userIds: number[], target: Target) => invoke<LaunchReport>("launch", { userIds, target }),
+  instances: () => invoke<Instance[]>("instances_list"),
+  kill: (pid: number) => invoke<boolean>("instance_kill", { pid }),
+  killAll: () => invoke<void>("instances_kill_all"),
+  setRejoin: (pid: number, on: boolean) => invoke<void>("instance_set_rejoin", { pid, on }),
+  settings: () => invoke<Settings>("settings_get"),
+  saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),
+  status: () => invoke<{ multi_instance_active: boolean; roblox_running: number }>("status"),
+};
+
+export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong");
+
+export const compact = (n: number) =>
+  n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "K" : String(n);
+
+export const accountName = (a: Account) => a.alias || a.display_name || a.username;

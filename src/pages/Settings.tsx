@@ -1,0 +1,172 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { api, errText, type Settings } from "../api";
+import { Toggle, useApp } from "../ui";
+
+const PRESETS: Record<string, Partial<Settings>> = {
+  Performance: {
+    renderer: "d3d11",
+    quality_level: 1,
+    msaa: 0,
+    texture_quality: null,
+    disable_grass: true,
+    low_detail_geometry: true,
+    pause_voxelizer: false,
+  },
+  Balanced: {
+    renderer: "auto",
+    quality_level: null,
+    msaa: null,
+    texture_quality: null,
+    disable_grass: false,
+    low_detail_geometry: false,
+    pause_voxelizer: false,
+  },
+  Potato: {
+    renderer: "d3d11",
+    quality_level: 1,
+    msaa: 0,
+    texture_quality: 0,
+    disable_grass: true,
+    low_detail_geometry: true,
+    pause_voxelizer: true,
+    gray_sky: true,
+  },
+};
+
+export default function SettingsPage() {
+  const { toast } = useApp();
+  const [s, setS] = useState<Settings | null>(null);
+
+  useEffect(() => {
+    api.settings().then(setS);
+  }, []);
+
+  if (!s) return <div className="page" />;
+
+  const update = async (patch: Partial<Settings>) => {
+    const next = { ...s, ...patch };
+    setS(next);
+    try {
+      const warn = await api.saveSettings(next);
+      if (warn) toast(warn, "bad");
+    } catch (e) {
+      toast(errText(e), "bad");
+    }
+  };
+
+  const num = (v: string) => (v === "" ? null : Number(v));
+
+  return (
+    <div className="page" style={{ maxWidth: 820 }}>
+      <div className="page-head">
+        <h1>Settings</h1>
+      </div>
+
+      <h2>Launching</h2>
+      <div className="panel rows">
+        <Row label="Multi-instance" help="Run several Roblox windows at once. Umbra never modifies the Roblox client to do this.">
+          <Toggle on={s.multi_instance} onChange={(v) => update({ multi_instance: v })} />
+        </Row>
+        <Row label="Delay between accounts" help="Gap between launches when you play with several accounts.">
+          <select className="input" value={s.launch_delay_ms} onChange={(e) => update({ launch_delay_ms: Number(e.target.value) })}>
+            {[2000, 4000, 6000, 10000, 15000].map((ms) => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
+          </select>
+        </Row>
+        <Row label="Auto-rejoin by default" help="Relaunch a client into the same place if it closes or crashes. You can switch this per client on the Running page.">
+          <Toggle on={s.auto_rejoin} onChange={(v) => update({ auto_rejoin: v })} />
+        </Row>
+        <Row label="Process priority" help="Higher priority gives Roblox more CPU time when other apps are busy.">
+          <select className="input" value={s.priority} onChange={(e) => update({ priority: e.target.value as Settings["priority"] })}>
+            <option value="below_normal">Below normal</option>
+            <option value="normal">Normal</option>
+            <option value="above_normal">Above normal</option>
+            <option value="high">High</option>
+          </select>
+        </Row>
+      </div>
+
+      <div className="flex" style={{ justifyContent: "space-between", marginTop: 28, marginBottom: 12 }}>
+        <h2 style={{ margin: 0 }}>Roblox performance</h2>
+        <div className="seg">
+          {Object.keys(PRESETS).map((p) => (
+            <button key={p} onClick={() => { update(PRESETS[p]); toast(`${p} preset applied`, "good"); }}>{p}</button>
+          ))}
+        </div>
+      </div>
+      <div className="panel rows">
+        <Row label="Frame rate cap" help="Roblox's own Maximum Frame Rate setting. Applied the next time Roblox starts with no other clients open.">
+          <select className="input" value={s.fps_cap ?? ""} onChange={(e) => update({ fps_cap: num(e.target.value) })}>
+            <option value="">Leave as is</option>
+            {[30, 60, 75, 120, 144, 165, 240].map((f) => <option key={f} value={f}>{f} FPS</option>)}
+          </select>
+        </Row>
+        <Row label="Graphics API" help="Direct3D 11 is the most stable on most PCs. Vulkan can be faster on some GPUs.">
+          <select className="input" value={s.renderer} onChange={(e) => update({ renderer: e.target.value as Settings["renderer"] })}>
+            <option value="auto">Automatic</option>
+            <option value="d3d11">Direct3D 11</option>
+            <option value="vulkan">Vulkan</option>
+            <option value="opengl">OpenGL</option>
+          </select>
+        </Row>
+        <Row label="Graphics quality override" help="Forces a render quality level, 1 is lowest. Leave as is to use the in-game slider.">
+          <select className="input" value={s.quality_level ?? ""} onChange={(e) => update({ quality_level: num(e.target.value) })}>
+            <option value="">Leave as is</option>
+            {[1, 3, 5, 8, 10, 13, 16, 21].map((l) => <option key={l} value={l}>Level {l}</option>)}
+          </select>
+        </Row>
+        <Row label="Anti-aliasing" help="MSAA samples. Off saves the most GPU.">
+          <select className="input" value={s.msaa ?? ""} onChange={(e) => update({ msaa: num(e.target.value) })}>
+            <option value="">Leave as is</option>
+            <option value={0}>Off</option>
+            <option value={1}>1×</option>
+            <option value={2}>2×</option>
+            <option value={4}>4×</option>
+            <option value={8}>8×</option>
+          </select>
+        </Row>
+        <Row label="Texture quality" help="Lower texture quality saves video memory, which helps when running many clients.">
+          <select className="input" value={s.texture_quality ?? ""} onChange={(e) => update({ texture_quality: num(e.target.value) })}>
+            <option value="">Leave as is</option>
+            <option value={0}>Lowest</option>
+            <option value={1}>Low</option>
+            <option value={2}>Medium</option>
+            <option value={3}>High</option>
+          </select>
+        </Row>
+        <Row label="Hide grass" help="Removes terrain grass.">
+          <Toggle on={s.disable_grass} onChange={(v) => update({ disable_grass: v })} />
+        </Row>
+        <Row label="Low detail geometry" help="Always uses the simplest version of unions and meshes.">
+          <Toggle on={s.low_detail_geometry} onChange={(v) => update({ low_detail_geometry: v })} />
+        </Row>
+        <Row label="Freeze lighting updates" help="Stops voxel lighting from recalculating. Big CPU saving, but lighting can look wrong.">
+          <Toggle on={s.pause_voxelizer} onChange={(v) => update({ pause_voxelizer: v })} />
+        </Row>
+        <Row label="Plain gray sky" help="Replaces the skybox with flat gray.">
+          <Toggle on={s.gray_sky} onChange={(v) => update({ gray_sky: v })} />
+        </Row>
+        <Row label="Exclusive fullscreen" help="Alt+Enter switches to true fullscreen, which can lower input lag.">
+          <Toggle on={s.exclusive_fullscreen} onChange={(v) => update({ exclusive_fullscreen: v })} />
+        </Row>
+        <Row label="Ignore display scaling" help="Renders at native resolution on high-DPI screens.">
+          <Toggle on={s.disable_dpi_scale} onChange={(v) => update({ disable_dpi_scale: v })} />
+        </Row>
+      </div>
+      <p className="muted mt" style={{ fontSize: 12 }}>
+        Umbra only writes flags on Roblox's official allowlist and Roblox's own frame rate setting. It never changes the Roblox client.
+      </p>
+    </div>
+  );
+}
+
+function Row({ label, help, children }: { label: string; help: string; children: ReactNode }) {
+  return (
+    <div className="setting">
+      <div className="grow">
+        <div className="label">{label}</div>
+        <div className="help">{help}</div>
+      </div>
+      {children}
+    </div>
+  );
+}

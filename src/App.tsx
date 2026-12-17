@@ -1,0 +1,255 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
+import { api, errText, accountName, type Account, type Instance, type Target } from "./api";
+import { AppCtx, Avatar, Icon, useApp, type Route } from "./ui";
+import Home from "./pages/Home";
+import Discover from "./pages/Discover";
+import Game from "./pages/Game";
+import Accounts from "./pages/Accounts";
+import AvatarPage from "./pages/Avatar";
+import Running from "./pages/Running";
+import SettingsPage from "./pages/Settings";
+
+type Toast = { id: number; msg: string; kind: "good" | "bad" | "info" };
+
+const NAV: { page: Route["page"]; label: string; icon: string }[] = [
+  { page: "home", label: "Home", icon: "home" },
+  { page: "discover", label: "Discover", icon: "search" },
+  { page: "accounts", label: "Accounts", icon: "users" },
+  { page: "avatar", label: "Outfits", icon: "shirt" },
+  { page: "running", label: "Running", icon: "layers" },
+  { page: "settings", label: "Settings", icon: "gear" },
+];
+
+export default function App() {
+  const [route, setRoute] = useState<Route>({ page: "home" });
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [selected, setSelectedRaw] = useState<number[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("selected") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const [launching, setLaunching] = useState(false);
+  const [multi, setMulti] = useState(false);
+
+  const toast = useCallback((msg: string, kind: Toast["kind"] = "info") => {
+    const id = Math.random();
+    setToasts((t) => [...t.slice(-3), { id, msg, kind }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === "bad" ? 6000 : 3500);
+  }, []);
+
+  const setSelected = useCallback((ids: number[]) => {
+    setSelectedRaw(ids);
+    localStorage.setItem("selected", JSON.stringify(ids));
+  }, []);
+
+  const reloadAccounts = useCallback(async () => {
+    try {
+      const list = await api.accounts();
+      setAccounts(list);
+      setSelectedRaw((sel) => {
+        const valid = sel.filter((id) => list.some((a) => a.user_id === id));
+        const next = valid.length ? valid : list.length ? [list[0].user_id] : [];
+        localStorage.setItem("selected", JSON.stringify(next));
+        return next;
+      });
+    } catch (e) {
+      toast(errText(e), "bad");
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    reloadAccounts();
+    api.instances().then(setInstances);
+    const refreshStatus = () => api.status().then((s) => setMulti(s.multi_instance_active)).catch(() => {});
+    refreshStatus();
+    const t = setInterval(refreshStatus, 5000);
+    const un = [
+      listen<Instance[]>("instances", (e) => setInstances(e.payload)),
+      listen<string>("toast", (e) => toast(e.payload)),
+    ];
+    return () => {
+      clearInterval(t);
+      un.forEach((p) => p.then((f) => f()));
+    };
+  }, [reloadAccounts, toast]);
+
+  const play = useCallback(
+    async (target: Target, ids?: number[]) => {
+      const userIds = ids ?? selected;
+      if (!userIds.length) {
+        toast(accounts.length ? "Pick an account in the top bar first" : "Add an account first", "bad");
+        if (!accounts.length) setRoute({ page: "accounts" });
+        return;
+      }
+      setLaunching(true);
+      try {
+        const r = await api.launch(userIds, target);
+        const ok = r.results.filter((x) => x.ok).length;
+        r.results
+          .filter((x) => !x.ok)
+          .forEach((x) => {
+            const a = accounts.find((a) => a.user_id === x.user_id);
+            toast(`${a ? accountName(a) : x.user_id}: ${x.error}`, "bad");
+          });
+        if (r.warning) toast(r.warning, "bad");
+        if (ok) toast(ok === 1 ? "Launching Roblox" : `Launching ${ok} clients`, "good");
+        reloadAccounts();
+      } catch (e) {
+        toast(errText(e), "bad");
+      } finally {
+        setLaunching(false);
+      }
+    },
+    [selected, accounts, toast, reloadAccounts],
+  );
+
+  const ctx = useMemo(
+    () => ({ accounts, reloadAccounts, selected, setSelected, go: setRoute, toast, play, launching }),
+    [accounts, reloadAccounts, selected, setSelected, toast, play, launching],
+  );
+
+  const win = getCurrentWindow();
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="app">
+        <header className="titlebar">
+          <div className="brand" data-tauri-drag-region>
+            <div className="brand-mark" />
+            Umbra
+          </div>
+          <div className="drag" data-tauri-drag-region />
+          <PlayAs />
+          <div className="winbtns">
+            <button className="winbtn" onClick={() => win.minimize()} aria-label="Minimize">
+              <Icon name="min" size={14} />
+            </button>
+            <button className="winbtn" onClick={() => win.toggleMaximize()} aria-label="Maximize">
+              <Icon name="max" size={12} />
+            </button>
+            <button className="winbtn close" onClick={() => win.close()} aria-label="Close">
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        </header>
+
+        <nav className="side">
+          {NAV.map((n) => (
+            <button
+              key={n.page}
+              className={"nav" + (route.page === n.page || (route.page === "game" && n.page === "discover") ? " on" : "")}
+              onClick={() => setRoute({ page: n.page } as Route)}
+            >
+              <Icon name={n.icon} />
+              {n.label}
+              {n.page === "running" && instances.length > 0 && <span className="count">{instances.length}</span>}
+            </button>
+          ))}
+          <div className="side-foot" title="Multi-instance lets several Roblox windows run at once">
+            <span className={"dot" + (multi ? " good" : "")} />
+            {multi ? "Multi-instance on" : "Single instance"}
+          </div>
+        </nav>
+
+        <main className="main" key={JSON.stringify(route)}>
+          {route.page === "home" && <Home />}
+          {route.page === "discover" && <Discover initial={route.query} />}
+          {route.page === "game" && <Game placeId={route.placeId} />}
+          {route.page === "accounts" && <Accounts />}
+          {route.page === "avatar" && <AvatarPage userId={route.userId} />}
+          {route.page === "running" && <Running instances={instances} />}
+          {route.page === "settings" && <SettingsPage />}
+        </main>
+      </div>
+
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={"toast " + t.kind}>
+            <span className="dot" />
+            {t.msg}
+          </div>
+        ))}
+      </div>
+    </AppCtx.Provider>
+  );
+}
+
+function PlayAs() {
+  const { accounts, selected, setSelected, go } = useApp();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [open]);
+
+  const chosen = accounts.filter((a) => selected.includes(a.user_id));
+  const label = !accounts.length
+    ? "Add account"
+    : chosen.length === 0
+      ? "Play as…"
+      : chosen.length === 1
+        ? accountName(chosen[0])
+        : `${chosen.length} accounts`;
+
+  return (
+    <div className="picker" ref={ref}>
+      <button className="picker-btn" onClick={() => (accounts.length ? setOpen(!open) : go({ page: "accounts" }))}>
+        <div className="stack">
+          {chosen.slice(0, 3).map((a) => (
+            <Avatar key={a.user_id} src={a.headshot} size={22} />
+          ))}
+          {!chosen.length && <Avatar size={22} />}
+        </div>
+        <span>{label}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && (
+        <div className="menu">
+          {accounts.map((a) => {
+            const on = selected.includes(a.user_id);
+            return (
+              <button
+                key={a.user_id}
+                className="menu-item"
+                onClick={() => setSelected(on ? selected.filter((x) => x !== a.user_id) : [...selected, a.user_id])}
+              >
+                <span className={"check" + (on ? " on" : "")}>{on && <Icon name="check" size={12} />}</span>
+                <Avatar src={a.headshot} size={26} />
+                <span className="grow" style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 500 }}>{accountName(a)}</div>
+                  <div className="muted" style={{ fontSize: 11 }}>@{a.username}</div>
+                </span>
+                {!a.valid && <span className="badge bad">Expired</span>}
+              </button>
+            );
+          })}
+          <div className="menu-foot">
+            <button className="btn sm ghost" onClick={() => setSelected(accounts.filter((a) => a.valid).map((a) => a.user_id))}>
+              All
+            </button>
+            <button className="btn sm ghost" onClick={() => setSelected([])}>
+              None
+            </button>
+            <span style={{ flex: 1 }} />
+            <button className="btn sm ghost" onClick={() => { setOpen(false); go({ page: "accounts" }); }}>
+              Manage
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

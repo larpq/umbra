@@ -1,0 +1,213 @@
+//! Starting Roblox and keeping track of running clients.
+//!
+//! Multi-instance works the way other account managers do it: Umbra holds the
+//! named singleton object that Roblox checks at startup, so each new client
+//! thinks it's the first one. The Roblox client itself is never modified.
+
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use sysinfo::{Pid, ProcessesToUpdate, System};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    Game { place_id: u64 },
+    Server { place_id: u64, job_id: String },
+    Follow { user_id: u64 },
+    Private { place_id: u64, link_code: String },
+}
+
+impl Target {
+    pub fn place_id(&self) -> Option<u64> {
+        match self {
+            Target::Game { place_id }
+            | Target::Server { place_id, .. }
+            | Target::Private { place_id, .. } => Some(*place_id),
+            Target::Follow { .. } => None,
+        }
+    }
+}
+
+pub fn launch_uri(ticket: &str, target: &Target) -> String {
+    let btid: u64 = rand::random::<u64>() % 900_000_000_000 + 100_000_000_000;
+    let attempt = format!("{:032x}", rand::random::<u128>());
+    let q = match target {
+        Target::Game { place_id } => format!(
+            "request=RequestGame&browserTrackerId={btid}&placeId={place_id}&isPlayTogetherGame=false&joinAttemptId={attempt}&joinAttemptOrigin=PlayButton"
+        ),
+        Target::Server { place_id, job_id } => format!(
+            "request=RequestGameJob&browserTrackerId={btid}&placeId={place_id}&gameId={job_id}&isPlayTogetherGame=false&joinAttemptId={attempt}&joinAttemptOrigin=publicServerListJoin"
+        ),
+        Target::Follow { user_id } => format!(
+            "request=RequestFollowUser&browserTrackerId={btid}&userId={user_id}&joinAttemptId={attempt}&joinAttemptOrigin=followUser"
+        ),
+        Target::Private { place_id, link_code } => format!(
+            "request=RequestPrivateGame&browserTrackerId={btid}&placeId={place_id}&linkCode={link_code}&joinAttemptId={attempt}&joinAttemptOrigin=privateServerListJoin"
+        ),
+    };
+    let launcher = format!("https://www.roblox.com/Game/PlaceLauncher.ashx?{q}");
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!(
+        "roblox-player:1+launchmode:play+gameinfo:{ticket}+launchtime:{ms}+placelauncherurl:{}+browsertrackerid:{btid}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp",
+        urlencoding::encode(&launcher)
+    )
+}
+
+pub const PLAYER_EXE: &str = "RobloxPlayerBeta.exe";
+
+/// PIDs of every running Roblox client.
+pub fn roblox_pids(sys: &mut System) -> HashSet<u32> {
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.processes()
+        .iter()
+        .filter(|(_, p)| p.name().eq_ignore_ascii_case(PLAYER_EXE))
+        .map(|(pid, _)| pid.as_u32())
+        .collect()
+}
+
+pub fn kill(pid: u32) -> bool {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+    sys.process(Pid::from_u32(pid)).map(|p| p.kill()).unwrap_or(false)
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, OpenProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
+        BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_SET_INFORMATION,
+    };
+    use winreg::enums::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
+    use winreg::RegKey;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SINGLETON_NAMES: [&str; 2] = ["ROBLOX_singletonEvent", "ROBLOX_singletonMutex"];
+
+    static HELD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Returns Ok(true) if we now hold the singleton, Ok(false) if Roblox
+    /// already owns it (a client was open before multi-instance was enabled).
+    pub fn enable_multi_instance() -> Result<bool> {
+        let mut held = HELD.lock().unwrap();
+        if !held.is_empty() {
+            return Ok(true);
+        }
+        let mut clean = true;
+        for name in SINGLETON_NAMES {
+            let w = wide(name);
+            let h: HANDLE = unsafe { CreateMutexW(std::ptr::null(), 1, w.as_ptr()) };
+            if h.is_null() {
+                return Err(anyhow!("Couldn't enable multi-instance"));
+            }
+            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                clean = false;
+            }
+            held.push(h as usize);
+        }
+        Ok(clean)
+    }
+
+    pub fn disable_multi_instance() {
+        let mut held = HELD.lock().unwrap();
+        for h in held.drain(..) {
+            unsafe { CloseHandle(h as HANDLE) };
+        }
+    }
+
+    pub fn multi_instance_active() -> bool {
+        !HELD.lock().unwrap().is_empty()
+    }
+
+    fn handler_command() -> Option<String> {
+        let paths = [
+            (HKEY_CURRENT_USER, r"Software\Classes\roblox-player\shell\open\command"),
+            (HKEY_CLASSES_ROOT, r"roblox-player\shell\open\command"),
+        ];
+        for (root, path) in paths {
+            if let Ok(k) = RegKey::predef(root).open_subkey(path) {
+                if let Ok(v) = k.get_value::<String, _>("") {
+                    if !v.trim().is_empty() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Start the client through whatever handles roblox-player:// links
+    /// (the Roblox player, or a bootstrapper such as Bloxstrap).
+    pub fn spawn(uri: &str) -> Result<()> {
+        let cmd = handler_command().ok_or_else(|| {
+            anyhow!("Roblox isn't installed. Install it from roblox.com/download, then try again.")
+        })?;
+        let cmd = cmd.trim();
+        let (exe, rest) = if let Some(stripped) = cmd.strip_prefix('"') {
+            let end = stripped.find('"').unwrap_or(stripped.len());
+            (&stripped[..end], stripped.get(end + 1..).unwrap_or(""))
+        } else {
+            match cmd.find(' ') {
+                Some(i) => (&cmd[..i], &cmd[i..]),
+                None => (cmd, ""),
+            }
+        };
+        let args = if rest.contains("%1") {
+            rest.replace("%1", uri)
+        } else {
+            format!("{rest} {uri}")
+        };
+        std::process::Command::new(exe)
+            .raw_arg(args.trim())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| anyhow!("Couldn't start Roblox: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_priority(pid: u32, level: &str) {
+        let class = match level {
+            "below_normal" => BELOW_NORMAL_PRIORITY_CLASS,
+            "above_normal" => ABOVE_NORMAL_PRIORITY_CLASS,
+            "high" => HIGH_PRIORITY_CLASS,
+            _ => NORMAL_PRIORITY_CLASS,
+        };
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if !h.is_null() {
+                SetPriorityClass(h, class);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win {
+    use super::*;
+    pub fn enable_multi_instance() -> Result<bool> {
+        Ok(true)
+    }
+    pub fn disable_multi_instance() {}
+    pub fn multi_instance_active() -> bool {
+        false
+    }
+    pub fn spawn(_uri: &str) -> Result<()> {
+        Err(anyhow!("Launching Roblox is only supported on Windows"))
+    }
+    pub fn set_priority(_pid: u32, _level: &str) {}
+}
+
+pub use win::{disable_multi_instance, enable_multi_instance, multi_instance_active, set_priority, spawn};
