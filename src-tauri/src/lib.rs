@@ -54,6 +54,15 @@ impl AppState {
         secret::decrypt(&enc).map_err(e)
     }
 
+    /// The account picked as main, or the first account if none was picked.
+    fn main_id(&self) -> Option<u64> {
+        self.store.read(|d| {
+            d.main_account
+                .filter(|m| d.accounts.iter().any(|a| a.user_id == *m))
+                .or_else(|| d.accounts.first().map(|a| a.user_id))
+        })
+    }
+
     fn mark_valid(&self, user_id: u64, valid: bool) {
         let _ = self.store.write(|d| {
             if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user_id) {
@@ -79,12 +88,14 @@ struct AccountView {
     added_at: u64,
     last_used: Option<u64>,
     valid: bool,
+    is_main: bool,
     headshot: Option<String>,
 }
 
 #[tauri::command]
 async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
     let accounts: Vec<Account> = state.store.read(|d| d.accounts.clone());
+    let main = state.main_id();
     let missing: Vec<u64> = {
         let heads = state.heads.lock().unwrap();
         accounts
@@ -102,6 +113,7 @@ async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
         .into_iter()
         .map(|a| AccountView {
             headshot: heads.get(&a.user_id).cloned(),
+            is_main: Some(a.user_id) == main,
             user_id: a.user_id,
             username: a.username,
             display_name: a.display_name,
@@ -220,6 +232,112 @@ async fn accounts_check(state: S<'_>) -> Res<()> {
     }
     state.heads.lock().unwrap().clear();
     Ok(())
+}
+
+#[tauri::command]
+fn account_set_main(state: S<'_>, user_id: u64) -> Res<()> {
+    state.store.write(|d| d.main_account = Some(user_id)).map_err(e)
+}
+
+#[derive(Serialize)]
+struct BefriendReport {
+    made: usize,
+    already: usize,
+    failed: Vec<String>,
+}
+
+/// Makes every saved account friends with every other one.
+#[tauri::command]
+async fn accounts_befriend(state: S<'_>) -> Res<BefriendReport> {
+    let accs: Vec<(u64, String)> = state.store.read(|d| {
+        d.accounts
+            .iter()
+            .filter(|a| a.valid)
+            .map(|a| (a.user_id, a.alias.clone().unwrap_or_else(|| a.username.clone())))
+            .collect()
+    });
+    if accs.len() < 2 {
+        return Err("You need at least two signed-in accounts".into());
+    }
+    let mut cookies = HashMap::new();
+    for (id, _) in &accs {
+        cookies.insert(*id, state.cookie(*id)?);
+    }
+    let name = |id: u64| accs.iter().find(|a| a.0 == id).map(|a| a.1.clone()).unwrap_or_default();
+    let mut rep = BefriendReport { made: 0, already: 0, failed: vec![] };
+    for i in 0..accs.len() {
+        let a = accs[i].0;
+        let others: Vec<u64> = accs[i + 1..].iter().map(|x| x.0).collect();
+        if others.is_empty() {
+            continue;
+        }
+        let statuses = state
+            .api
+            .friend_statuses(a, &others, &cookies[&a])
+            .await
+            .unwrap_or_default();
+        for b in others {
+            let st = statuses.get(&b).map(|s| s.as_str()).unwrap_or("NotFriends");
+            let r = match st {
+                "Friends" => {
+                    rep.already += 1;
+                    continue;
+                }
+                // a already asked b: b accepts.
+                "RequestSent" => state.api.accept_friend_request(a, &cookies[&b]).await,
+                // b already asked a: a accepts.
+                "RequestReceived" => state.api.accept_friend_request(b, &cookies[&a]).await,
+                _ => match state.api.send_friend_request(b, &cookies[&a]).await {
+                    Ok(()) => {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        state.api.accept_friend_request(a, &cookies[&b]).await
+                    }
+                    Err(err) => Err(err),
+                },
+            };
+            match r {
+                Ok(()) => rep.made += 1,
+                Err(err) => rep.failed.push(format!("{} + {}: {err}", name(a), name(b))),
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+    Ok(rep)
+}
+
+#[derive(Serialize)]
+struct HomeFeed {
+    /// Rows that belong to the main account (e.g. recently played).
+    personal: Vec<roblox::Sort>,
+    popular: Vec<roblox::Sort>,
+}
+
+fn is_personal(id: &str) -> bool {
+    let id = id.to_lowercase();
+    ["continue", "recent", "played", "favorite", "friend-activity", "friends-"]
+        .iter()
+        .any(|k| id.contains(k))
+}
+
+#[tauri::command]
+async fn home_feed(state: S<'_>) -> Res<HomeFeed> {
+    let cookie = state.main_id().and_then(|id| state.cookie(id).ok());
+    let sorts = match &cookie {
+        Some(c) => match state.api.sorts(Some(c)).await {
+            Ok(s) => s,
+            Err(_) => state.api.sorts(None).await.map_err(e)?,
+        },
+        None => state.api.sorts(None).await.map_err(e)?,
+    };
+    let (personal, popular) = sorts.into_iter().partition(|s| is_personal(&s.id));
+    Ok(HomeFeed { personal, popular })
+}
+
+#[tauri::command]
+async fn private_servers(state: S<'_>, place_id: u64) -> Res<Vec<roblox::PrivateServer>> {
+    let Some(main) = state.main_id() else { return Ok(vec![]) };
+    let cookie = state.cookie(main)?;
+    state.api.private_servers(place_id, &cookie).await.map_err(e)
 }
 
 #[tauri::command]
@@ -558,15 +676,46 @@ async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target
         return Err("Pick at least one account".into());
     }
     let state: Arc<AppState> = state.inner().clone();
-    let warning = prepare_roblox(&state);
-    let (delay, auto_rejoin) = state.store.read(|d| (d.settings.launch_delay_ms, d.settings.auto_rejoin));
+    let mut warning = prepare_roblox(&state);
+    let (delay, auto_rejoin, follow_main) = state.store.read(|d| {
+        (d.settings.launch_delay_ms, d.settings.auto_rejoin, d.settings.follow_main)
+    });
+
+    // Main account goes first; with follow-main on, the rest join its server.
+    let mut order = user_ids.clone();
+    let main = state.main_id().filter(|m| order.contains(m));
+    if let Some(m) = main {
+        order.retain(|x| *x != m);
+        order.insert(0, m);
+    }
+    let follow = follow_main
+        && main.is_some()
+        && order.len() > 1
+        && !target.is_private()
+        && !matches!(target, Target::Server { .. });
+
+    let total = order.len();
     let mut results = Vec::new();
-    for (i, id) in user_ids.iter().enumerate() {
-        if i > 0 {
+    let mut alt_target = target.clone();
+    for (i, id) in order.iter().enumerate() {
+        if i == 1 && follow {
+            let _ = app.emit("toast", "Waiting for your main account to load in…");
+            match wait_for_server(&state, order[0], &target).await {
+                Some(t) => alt_target = t,
+                None => {
+                    let _ = app.emit(
+                        "toast",
+                        "Couldn't see your main account's server, so the others are joining the game normally",
+                    );
+                }
+            }
+        } else if i > 0 {
             tokio::time::sleep(Duration::from_millis(delay.clamp(1000, 60_000))).await;
         }
-        let r = launch_one(&app, &state, *id, &target, auto_rejoin).await;
-        let _ = app.emit("launch-progress", (i + 1, user_ids.len()));
+        let t = if i == 0 { &target } else { &alt_target };
+        let r = launch_one(&app, &state, *id, t, auto_rejoin).await;
+        let _ = app.emit("launch-progress", (i + 1, total));
+        let failed_main = i == 0 && r.is_err() && follow;
         results.push(LaunchResult {
             user_id: *id,
             ok: r.is_ok(),
@@ -575,8 +724,40 @@ async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target
         if warning.is_some() {
             break; // without multi-instance only one client can run
         }
+        if failed_main {
+            warning = Some("Your main account couldn't launch, so the others weren't started.".into());
+            break;
+        }
     }
     Ok(LaunchReport { results, warning })
+}
+
+/// Polls the main account's presence until it is in a server, then returns a
+/// target that joins that exact server.
+async fn wait_for_server(state: &AppState, main: u64, target: &Target) -> Option<Target> {
+    let cookie = state.cookie(main).ok()?;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for _ in 0..40 {
+        if let Some((place, job)) = state.api.in_game(main, &cookie).await {
+            let matches = match target.place_id() {
+                Some(p) => p == place || target_universe_match(state, p, place).await,
+                None => true,
+            };
+            if matches {
+                return Some(Target::Server { place_id: place, job_id: job });
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    None
+}
+
+/// Games can teleport players from the start place into a sub-place.
+async fn target_universe_match(state: &AppState, a: u64, b: u64) -> bool {
+    match (state.api.universe_of_place(a).await, state.api.universe_of_place(b).await) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }
 
 #[tauri::command]
@@ -750,6 +931,10 @@ pub fn run() {
             account_remove,
             account_set_alias,
             account_move,
+            account_set_main,
+            accounts_befriend,
+            home_feed,
+            private_servers,
             accounts_check,
             friends_online,
             outfits_list,

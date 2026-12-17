@@ -69,6 +69,23 @@ pub struct ServerPage {
 }
 
 #[derive(Serialize, Clone, Debug)]
+pub struct Sort {
+    pub id: String,
+    pub title: String,
+    pub games: Vec<GameCard>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PrivateServer {
+    pub id: u64,
+    pub name: String,
+    pub owner: String,
+    pub playing: u64,
+    pub max_players: u64,
+    pub access_code: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
 pub struct Outfit {
     pub id: u64,
     pub name: String,
@@ -166,6 +183,9 @@ impl Api {
             }
             if st == StatusCode::UNAUTHORIZED {
                 bail!("This account's session has expired. Sign in again.");
+            }
+            if r.headers().contains_key("rblx-challenge-id") {
+                bail!("Roblox asked for a verification check. Do this one on roblox.com.");
             }
             let headers = r.headers().clone();
             let text = r.text().await.unwrap_or_default();
@@ -431,6 +451,159 @@ impl Api {
         }
         online.sort_by(|a, b| b.presence.cmp(&a.presence).then(a.name.cmp(&b.name)));
         Ok(online)
+    }
+
+    // ---- Home feed -------------------------------------------------------
+
+    /// Roblox's home page rows (Top Trending, Top Playing Now, ...). With a
+    /// cookie, Roblox also includes that account's personal rows such as
+    /// recently played.
+    pub async fn sorts(&self, cookie: Option<&str>) -> Result<Vec<Sort>> {
+        let session = format!("{:x}", rand::random::<u128>());
+        let url = format!(
+            "https://apis.roblox.com/explore-api/v1/get-sorts?sessionId={session}&device=computer&country=all"
+        );
+        let v = self.get(&url, cookie).await?;
+        let mut sorts = Vec::new();
+        for so in v["sorts"].as_array().cloned().unwrap_or_default() {
+            if so["contentType"].as_str() != Some("Games") {
+                continue;
+            }
+            let games: Vec<GameCard> = so["games"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter(|g| !g["isSponsored"].as_bool().unwrap_or(false))
+                .map(|c| GameCard {
+                    universe_id: u(c, "universeId"),
+                    place_id: u(c, "rootPlaceId"),
+                    name: s(c, "name"),
+                    creator: String::new(),
+                    playing: u(c, "playerCount"),
+                    likes: u(c, "totalUpVotes"),
+                    dislikes: u(c, "totalDownVotes"),
+                    icon: None,
+                })
+                .filter(|g| g.place_id > 0)
+                .collect();
+            if games.is_empty() {
+                continue;
+            }
+            sorts.push(Sort {
+                id: s(&so, "sortId"),
+                title: s(&so, "sortDisplayName"),
+                games,
+            });
+        }
+        let ids: Vec<u64> = sorts
+            .iter()
+            .flat_map(|s| s.games.iter().map(|g| g.universe_id))
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        let icons = self.game_icons(&ids).await;
+        for so in &mut sorts {
+            for g in &mut so.games {
+                g.icon = icons.get(&g.universe_id).cloned();
+            }
+        }
+        Ok(sorts)
+    }
+
+    // ---- Private servers -------------------------------------------------
+
+    pub async fn private_servers(&self, place_id: u64, cookie: &str) -> Result<Vec<PrivateServer>> {
+        let mut out = Vec::new();
+        let mut cursor = String::new();
+        for _ in 0..5 {
+            let url = format!(
+                "https://games.roblox.com/v1/games/{place_id}/private-servers?limit=100&sortOrder=Desc&cursor={}",
+                urlencoding::encode(&cursor)
+            );
+            let v = self.get(&url, Some(cookie)).await?;
+            for d in v["data"].as_array().cloned().unwrap_or_default() {
+                out.push(PrivateServer {
+                    id: u(&d, "vipServerId"),
+                    name: s(&d, "name"),
+                    owner: d["owner"]["displayName"]
+                        .as_str()
+                        .or_else(|| d["owner"]["name"].as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    playing: u(&d, "playing"),
+                    max_players: u(&d, "maxPlayers"),
+                    access_code: d["accessCode"].as_str().map(|s| s.to_string()),
+                });
+            }
+            match v["nextPageCursor"].as_str() {
+                Some(c) if !c.is_empty() => cursor = c.to_string(),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- Presence and friendships between own accounts -------------------
+
+    /// Where a user is playing right now: (place id, server id).
+    pub async fn in_game(&self, user_id: u64, cookie: &str) -> Option<(u64, String)> {
+        let (v, _) = self
+            .send(
+                Method::POST,
+                "https://presence.roblox.com/v1/presence/users",
+                cookie,
+                Some(json!({ "userIds": [user_id] })),
+            )
+            .await
+            .ok()?;
+        let p = v["userPresences"].get(0)?;
+        if u(p, "userPresenceType") != 2 {
+            return None;
+        }
+        let place = p["placeId"].as_u64()?;
+        let job = p["gameId"].as_str()?.to_string();
+        Some((place, job))
+    }
+
+    /// "Friends", "NotFriends", "RequestSent" or "RequestReceived" for each id.
+    pub async fn friend_statuses(&self, user_id: u64, others: &[u64], cookie: &str) -> Result<HashMap<u64, String>> {
+        let list = others.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let v = self
+            .get(
+                &format!("https://friends.roblox.com/v1/users/{user_id}/friends/statuses?userIds={list}"),
+                Some(cookie),
+            )
+            .await?;
+        Ok(v["data"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|d| (u(d, "id"), s(d, "status")))
+            .collect())
+    }
+
+    pub async fn send_friend_request(&self, to: u64, cookie: &str) -> Result<()> {
+        self.send(
+            Method::POST,
+            &format!("https://friends.roblox.com/v1/users/{to}/request-friendship"),
+            cookie,
+            Some(json!({ "friendshipOriginSourceType": "PlayerSearch" })),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn accept_friend_request(&self, from: u64, cookie: &str) -> Result<()> {
+        self.send(
+            Method::POST,
+            &format!("https://friends.roblox.com/v1/users/{from}/accept-friend-request"),
+            cookie,
+            None,
+        )
+        .await
+        .map(|_| ())
     }
 
     // ---- Avatar ----------------------------------------------------------

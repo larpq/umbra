@@ -44,6 +44,9 @@ pub struct Settings {
     pub multi_instance: bool,
     pub launch_delay_ms: u64,
     pub auto_rejoin: bool,
+    /// When several accounts launch together, the main account joins first
+    /// and the others join its server.
+    pub follow_main: bool,
     /// "below_normal" | "normal" | "above_normal" | "high"
     pub priority: String,
 
@@ -68,6 +71,7 @@ impl Default for Settings {
             multi_instance: true,
             launch_delay_ms: 4000,
             auto_rejoin: false,
+            follow_main: true,
             priority: "normal".into(),
             fps_cap: None,
             renderer: "auto".into(),
@@ -88,6 +92,7 @@ impl Default for Settings {
 #[serde(default)]
 pub struct Data {
     pub accounts: Vec<Account>,
+    pub main_account: Option<u64>,
     pub favorites: Vec<GameRef>,
     pub recents: Vec<GameRef>,
     pub settings: Settings,

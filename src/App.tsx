@@ -228,7 +228,10 @@ function PlayAs() {
                 <span className={"check" + (on ? " on" : "")}>{on && <Icon name="check" size={12} />}</span>
                 <Avatar src={a.headshot} size={26} />
                 <span className="grow" style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 500 }}>{accountName(a)}</div>
+                  <div style={{ fontWeight: 500, display: "flex", gap: 6, alignItems: "center" }}>
+                    {accountName(a)}
+                    {a.is_main && <span className="main-tag">Main</span>}
+                  </div>
                   <div className="muted" style={{ fontSize: 11 }}>@{a.username}</div>
                 </span>
                 {!a.valid && <span className="badge bad">Expired</span>}

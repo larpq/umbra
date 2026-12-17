@@ -16,14 +16,21 @@ pub enum Target {
     Server { place_id: u64, job_id: String },
     Follow { user_id: u64 },
     Private { place_id: u64, link_code: String },
+    /// A private server the account owns or belongs to.
+    PrivateAccess { place_id: u64, access_code: String },
 }
 
 impl Target {
+    pub fn is_private(&self) -> bool {
+        matches!(self, Target::Private { .. } | Target::PrivateAccess { .. })
+    }
+
     pub fn place_id(&self) -> Option<u64> {
         match self {
             Target::Game { place_id }
             | Target::Server { place_id, .. }
-            | Target::Private { place_id, .. } => Some(*place_id),
+            | Target::Private { place_id, .. }
+            | Target::PrivateAccess { place_id, .. } => Some(*place_id),
             Target::Follow { .. } => None,
         }
     }
@@ -44,6 +51,9 @@ pub fn launch_uri(ticket: &str, target: &Target) -> String {
         ),
         Target::Private { place_id, link_code } => format!(
             "request=RequestPrivateGame&browserTrackerId={btid}&placeId={place_id}&linkCode={link_code}&joinAttemptId={attempt}&joinAttemptOrigin=privateServerListJoin"
+        ),
+        Target::PrivateAccess { place_id, access_code } => format!(
+            "request=RequestPrivateGame&browserTrackerId={btid}&placeId={place_id}&accessCode={access_code}&joinAttemptId={attempt}&joinAttemptOrigin=privateServerListJoin"
         ),
     };
     let launcher = format!("https://www.roblox.com/Game/PlaceLauncher.ashx?{q}");

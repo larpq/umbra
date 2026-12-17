@@ -72,6 +72,9 @@ export default function SettingsPage() {
             {[2000, 4000, 6000, 10000, 15000].map((ms) => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
           </select>
         </Row>
+        <Row label="Others follow main" help="With several accounts, your main account joins first and the rest join its exact server.">
+          <Toggle on={s.follow_main} onChange={(v) => update({ follow_main: v })} />
+        </Row>
         <Row label="Auto-rejoin by default" help="Relaunch a client into the same place if it closes or crashes. You can switch this per client on the Running page.">
           <Toggle on={s.auto_rejoin} onChange={(v) => update({ auto_rejoin: v })} />
         </Row>

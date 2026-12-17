@@ -8,6 +8,7 @@ export type Account = {
   added_at: number;
   last_used: number | null;
   valid: boolean;
+  is_main: boolean;
   headshot: string | null;
 };
 
@@ -57,7 +58,19 @@ export type Target =
   | { kind: "game"; place_id: number }
   | { kind: "server"; place_id: number; job_id: string }
   | { kind: "follow"; user_id: number }
-  | { kind: "private"; place_id: number; link_code: string };
+  | { kind: "private"; place_id: number; link_code: string }
+  | { kind: "private_access"; place_id: number; access_code: string };
+
+export type Sort = { id: string; title: string; games: GameCard[] };
+
+export type PrivateServer = {
+  id: number;
+  name: string;
+  owner: string;
+  playing: number;
+  max_players: number;
+  access_code: string | null;
+};
 
 export type Instance = {
   pid: number;
@@ -87,6 +100,7 @@ export type Settings = {
   multi_instance: boolean;
   launch_delay_ms: number;
   auto_rejoin: boolean;
+  follow_main: boolean;
   priority: "below_normal" | "normal" | "above_normal" | "high";
   fps_cap: number | null;
   renderer: "auto" | "d3d11" | "vulkan" | "opengl";
@@ -113,6 +127,10 @@ export const api = {
   removeAccount: (userId: number) => invoke<void>("account_remove", { userId }),
   setAlias: (userId: number, alias: string | null) => invoke<void>("account_set_alias", { userId, alias }),
   moveAccount: (userId: number, to: number) => invoke<void>("account_move", { userId, to }),
+  setMain: (userId: number) => invoke<void>("account_set_main", { userId }),
+  befriend: () => invoke<{ made: number; already: number; failed: string[] }>("accounts_befriend"),
+  homeFeed: () => invoke<{ personal: Sort[]; popular: Sort[] }>("home_feed"),
+  privateServers: (placeId: number) => invoke<PrivateServer[]>("private_servers", { placeId }),
   checkAccounts: () => invoke<void>("accounts_check"),
   friends: (userId: number) => invoke<Friend[]>("friends_online", { userId }),
   outfits: (userId: number) => invoke<Outfit[]>("outfits_list", { userId }),

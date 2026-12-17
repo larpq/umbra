@@ -9,6 +9,23 @@ export default function Accounts() {
   const [cookieOpen, setCookieOpen] = useState(false);
   const [removing, setRemoving] = useState<Account | null>(null);
   const [friendsOf, setFriendsOf] = useState<Account | null>(null);
+  const [befriendOpen, setBefriendOpen] = useState(false);
+  const [befriending, setBefriending] = useState(false);
+
+  const befriend = async () => {
+    setBefriending(true);
+    try {
+      const r = await api.befriend();
+      if (r.made) toast(`${r.made} new friendship${r.made > 1 ? "s" : ""} between your accounts`, "good");
+      else if (!r.failed.length) toast("All your accounts are already friends", "good");
+      r.failed.slice(0, 3).forEach((f) => toast(f, "bad"));
+      setBefriendOpen(false);
+    } catch (e) {
+      toast(errText(e), "bad");
+    } finally {
+      setBefriending(false);
+    }
+  };
 
   const signIn = async () => {
     setBusy(true);
@@ -49,6 +66,9 @@ export default function Accounts() {
           <button className="btn ghost" onClick={check} disabled={checking || !accounts.length}>
             {checking ? <Spinner /> : <Icon name="refresh" />} Check sessions
           </button>
+          <button className="btn" onClick={() => setBefriendOpen(true)} disabled={accounts.filter((a) => a.valid).length < 2}>
+            <Icon name="users" /> Add each other
+          </button>
           <button className="btn" onClick={() => setCookieOpen(true)}>Use cookie</button>
           <button className="btn primary" onClick={signIn} disabled={busy}>
             {busy ? <Spinner /> : <Icon name="plus" />} {busy ? "Waiting for sign-in…" : "Sign in"}
@@ -84,6 +104,24 @@ export default function Accounts() {
       )}
 
       {cookieOpen && <CookieModal onClose={() => setCookieOpen(false)} />}
+
+      {befriendOpen && (
+        <div className="modal-bg" onClick={() => !befriending && setBefriendOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h1 style={{ fontSize: 17 }}>Make all your accounts friends?</h1>
+            <p>
+              Each of your {accounts.filter((a) => a.valid).length} signed-in accounts sends a friend request to the others,
+              and the other account accepts it right away. Pairs that are already friends are skipped.
+            </p>
+            <div className="flex" style={{ justifyContent: "flex-end" }}>
+              <button className="btn ghost" disabled={befriending} onClick={() => setBefriendOpen(false)}>Cancel</button>
+              <button className="btn primary" disabled={befriending} onClick={befriend}>
+                {befriending ? <Spinner /> : "Add each other"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {removing && (
         <div className="modal-bg" onClick={() => setRemoving(null)}>
@@ -157,6 +195,7 @@ function AccountRow(props: {
         ) : (
           <div className="title flex" style={{ gap: 8 }}>
             {accountName(a)}
+            {a.is_main && <span className="main-tag">Main</span>}
             {!a.valid && <span className="badge bad">Session expired</span>}
           </div>
         )}
@@ -166,6 +205,12 @@ function AccountRow(props: {
         </div>
       </div>
       {!a.valid && <button className="btn sm" onClick={props.onSignInAgain}>Sign in again</button>}
+      {!a.is_main && (
+        <button className="btn sm ghost" title="Your main account joins first, shows its recently played games and private servers"
+          onClick={async () => { await api.setMain(a.user_id); reloadAccounts(); }}>
+          Make main
+        </button>
+      )}
       <button className="btn sm" onClick={props.onFriends} disabled={!a.valid}>Friends</button>
       <button className="btn sm" onClick={props.onOutfits} disabled={!a.valid}>Outfits</button>
       <button className="icon-btn" title="Rename" onClick={() => setEditing(true)}><Icon name="edit" size={14} /></button>

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, compact, errText, type GameDetail, type Server } from "../api";
+import { api, accountName, compact, errText, type GameDetail, type PrivateServer, type Server } from "../api";
 import { Icon, Spinner, useApp } from "../ui";
 
 type Sort = "full" | "empty" | "ping";
 
 export default function Game({ placeId }: { placeId: number }) {
-  const { play, toast, launching, selected, go } = useApp();
+  const { play, toast, launching, selected, go, accounts } = useApp();
+  const main = accounts.find((a) => a.is_main && a.valid);
+  const [privates, setPrivates] = useState<PrivateServer[] | null>(null);
   const [g, setG] = useState<GameDetail | null>(null);
   const [fav, setFav] = useState(false);
   const [servers, setServers] = useState<Server[]>([]);
@@ -18,6 +20,8 @@ export default function Game({ placeId }: { placeId: number }) {
     api.game(placeId).then(setG).catch((e) => toast(errText(e), "bad"));
     api.library().then((l) => setFav(l.favorites.some((f) => f.place_id === placeId)));
     loadServers(null);
+    setPrivates(null);
+    api.privateServers(placeId).then(setPrivates).catch(() => setPrivates([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placeId]);
 
@@ -97,6 +101,32 @@ export default function Game({ placeId }: { placeId: number }) {
       </div>
 
       {g?.description && <div className="desc">{g.description}</div>}
+
+      {main && privates && privates.length > 0 && (
+        <>
+          <h2 style={{ marginTop: 28 }}>Private servers · {accountName(main)}</h2>
+          <div className="panel rows">
+            {privates.map((p) => (
+              <div className="row" key={p.id}>
+                <div className="bar"><i style={{ width: `${(p.playing / Math.max(1, p.max_players)) * 100}%` }} /></div>
+                <div style={{ width: 70 }}>{p.playing}/{p.max_players}</div>
+                <div className="grow">
+                  <div className="title">{p.name || "Private server"}</div>
+                  <div className="hint">Owned by {p.owner}</div>
+                </div>
+                <button
+                  className="btn sm"
+                  disabled={launching || !p.access_code}
+                  title={p.access_code ? undefined : "Roblox didn't share an invite code for this server"}
+                  onClick={() => p.access_code && play({ kind: "private_access", place_id: placeId, access_code: p.access_code })}
+                >
+                  Join
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
 
       <div className="flex" style={{ justifyContent: "space-between", marginTop: 28, marginBottom: 12 }}>
         <h2 style={{ margin: 0 }}>Servers</h2>
