@@ -25,6 +25,8 @@ struct FileState {
     created: u64,
     user_id: Option<u64>,
     state: Option<State>,
+    /// Error code from the last disconnect, if the log gave one.
+    reason: Option<u32>,
     partial: String,
 }
 
@@ -39,9 +41,24 @@ fn res() -> &'static [Regex; 3] {
         [
             Regex::new(r"! Joining game '([0-9a-fA-F-]{36})' place (\d+)").unwrap(),
             Regex::new(r"userid:(\d+)").unwrap(),
-            Regex::new(r"(?i)joining game '([0-9a-fA-F-]{36})'").unwrap(),
+            Regex::new(r"(?i)disconnect\w*[^0-9]{0,40}?reason\D{0,12}(\d{3})").unwrap(),
         ]
     })
+}
+
+/// Roblox's disconnect error codes, in words.
+pub fn reason_text(code: Option<u32>) -> String {
+    match code {
+        Some(267) => "kicked by the game (267)".into(),
+        Some(273) => "same account joined from somewhere else (273)".into(),
+        Some(277) => "lost connection (277)".into(),
+        Some(279) => "couldn't connect (279)".into(),
+        Some(268) => "kicked for unexpected client behaviour (268)".into(),
+        Some(266) => "server timed out (266)".into(),
+        Some(264) => "same account launched again (264)".into(),
+        Some(c) => format!("disconnected (error {c})"),
+        None => "disconnected".into(),
+    }
 }
 
 fn logs_dir() -> Option<PathBuf> {
@@ -98,6 +115,15 @@ impl Logs {
         self.files.retain(|p, _| seen.contains(p));
     }
 
+    /// The last disconnect reason in this account's newest log.
+    pub fn reason_for(&self, user_id: u64, since: u64) -> Option<u32> {
+        self.files
+            .values()
+            .filter(|f| f.user_id == Some(user_id) && f.created + 60 >= since)
+            .max_by_key(|f| f.created)
+            .and_then(|f| f.reason)
+    }
+
     /// The newest log for this account created after `since` (unix secs).
     pub fn state_for(&self, user_id: u64, since: u64) -> Option<State> {
         self.files
@@ -109,9 +135,13 @@ impl Logs {
 }
 
 fn parse_line(fs: &mut FileState, line: &str) {
-    let [join, uid, _] = res();
+    let [join, uid, why] = res();
+    if let Some(c) = why.captures(line) {
+        fs.reason = c[1].parse().ok();
+    }
     if let Some(c) = join.captures(line) {
         fs.state = Some(State::Joining { job_id: c[1].to_string(), place_id: c[2].parse().unwrap_or(0) });
+        fs.reason = None;
     } else if line.contains("game_join_loadtime") {
         if let Some(c) = uid.captures(line) {
             fs.user_id = c[1].parse().ok();

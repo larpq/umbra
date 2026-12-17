@@ -1,10 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import App from "./App";
+import Island from "./island";
 import "./styles.css";
 import { installPointerFx } from "./fx";
 
-installPointerFx();
+const isIsland = getCurrentWindow().label === "island";
+if (isIsland) document.documentElement.classList.add("island-root");
+else installPointerFx();
 
 // No browser context menu or reload shortcuts in the app window.
 window.addEventListener("contextmenu", (e) => {
@@ -16,6 +20,6 @@ window.addEventListener("keydown", (e) => {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {isIsland ? <Island /> : <App />}
   </StrictMode>,
 );

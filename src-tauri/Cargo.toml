@@ -1,6 +1,6 @@
 [package]
 name = "umbra"
-version = "0.5.5"
+version = "0.6.0"
 description = "A minimal, fast launcher for Roblox on Windows"
 edition = "2021"
 
@@ -46,6 +46,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_System_Threading",
+  "Win32_System_JobObjects",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_Memory",
   "Win32_System_ProcessStatus",
   "Win32_System_SystemInformation",

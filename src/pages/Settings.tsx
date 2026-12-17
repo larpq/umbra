@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { type Settings } from "../api";
+import { api, type Settings } from "../api";
 import { Toggle, useApp } from "../ui";
 import { findUpdate, installUpdate, useVersion } from "../updater";
 
@@ -209,7 +209,58 @@ export default function SettingsPage() {
         </Row>
       </div>
 
-      <h2>Discord</h2>
+      <h2>Clients</h2>
+      <div className="panel rows">
+        <Row label="Auto-arrange windows" help="After clients join, lay their windows out automatically. There's a short pause between each window so Roblox keeps up.">
+          <select className="input" value={s.auto_arrange} onChange={(e) => update({ auto_arrange: e.target.value as Settings["auto_arrange"] })}>
+            <option value="off">Off</option>
+            <option value="tile">Tile</option>
+            <option value="focus">Main focus</option>
+          </select>
+        </Row>
+        <Row label="Throttle alts live" help="Caps how much CPU each alt may use, through Windows, while it runs. Roblox only reads its frame rate cap at launch, so this is how alts get lighter mid-game. The main is never throttled.">
+          <Toggle on={s.alt_throttle} onChange={(v) => update({ alt_throttle: v })} />
+        </Row>
+        {s.alt_throttle && (
+          <Row label="CPU per alt" help="Percent of your whole CPU each alt may use. Lower is lighter; too low can make an alt lag out.">
+            <select className="input" value={s.alt_throttle_pct} onChange={(e) => update({ alt_throttle_pct: Number(e.target.value) })}>
+              {[1, 2, 3, 5, 8, 10, 15].map((n) => <option key={n} value={n}>{n}%</option>)}
+            </select>
+          </Row>
+        )}
+        <Row label="Kick sound" help="Plays a Windows alert sound when an alt is kicked or disconnected. Not when you close a client yourself.">
+          <Toggle on={s.kick_sound} onChange={(v) => update({ kick_sound: v })} />
+        </Row>
+        <Row label="Island" help="A small black pill at the top centre of your screen. Move your mouse to the top middle to open it; scroll to switch between stats and controls. It also drops down briefly on kicks and finished launches.">
+          <Toggle on={s.island} onChange={(v) => update({ island: v })} />
+        </Row>
+      </div>
+
+      <h2>Discord alerts</h2>
+      <div className="panel rows">
+        <Row label="Webhook URL" help="Umbra posts kicks, disconnects and crashes to this Discord channel webhook, as Umbra. Make one under Channel settings, Integrations, Webhooks.">
+          <input className="input" style={{ width: 280 }} placeholder="https://discord.com/api/webhooks/…" defaultValue={s.webhook_url}
+            onBlur={(e) => update({ webhook_url: e.target.value.trim() })} />
+        </Row>
+        <Row label="Your Discord user ID" help="Problems mention you so you get pinged. Turn on Developer Mode in Discord, then right-click your name and Copy User ID.">
+          <input className="input" style={{ width: 200 }} placeholder="123456789012345678" defaultValue={s.discord_user_id}
+            onBlur={(e) => update({ discord_user_id: e.target.value.replace(/\D/g, "") })} />
+        </Row>
+        <Row label="Also post launches" help="A quiet message when a launch finishes. No mention.">
+          <Toggle on={s.notify_launch} onChange={(v) => update({ notify_launch: v })} />
+        </Row>
+        <Row label="Also post rejoins" help="A quiet message when Umbra rejoins a client. No mention.">
+          <Toggle on={s.notify_rejoin} onChange={(v) => update({ notify_rejoin: v })} />
+        </Row>
+        <Row label="Test" help="Sends a test message with a mention.">
+          <button className="btn sm ghost" disabled={!s.webhook_url}
+            onClick={() => api.webhookTest().then(() => toast("Test sent", "good"), (e) => toast(`Couldn't send: ${e}`, "bad"))}>
+            Send test
+          </button>
+        </Row>
+      </div>
+
+      <h2>Discord status</h2>
       <div className="panel rows">
         <Row label="Show what you're playing" help="Your Discord profile shows the game, its icon and how long you've played. Discord has to be open.">
           <Toggle on={s.discord_rpc} onChange={(v) => update({ discord_rpc: v })} />

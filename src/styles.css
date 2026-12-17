@@ -329,3 +329,37 @@ select.input option { background: #111; }
 .no-glass .lens { backdrop-filter: none; background: #161618; }
 .no-spot .btn::before, .no-spot .chip::before, .no-spot .picker-btn::before, .no-spot .status-pill::before { display: none; }
 .rows > .lens + * { border-top: 0; }
+
+/* ── Per-client stats on the Running page ─────────────────────────── */
+.stats { display: flex; align-items: center; gap: 8px; color: var(--muted, #8a8a8a); margin-right: 4px; }
+.stats svg { color: var(--accent); opacity: .7; }
+.stat-text { display: flex; flex-direction: column; font-size: 11px; line-height: 1.3; min-width: 58px; font-variant-numeric: tabular-nums; }
+
+/* ── Island window: a black pill at the top centre ─────────────────── */
+html.island-root, html.island-root body, html.island-root #root { background: transparent !important; overflow: hidden; }
+html.island-root body { margin: 0; display: flex; justify-content: center; align-items: flex-start; height: 100vh; user-select: none; }
+.island {
+  position: relative; margin-top: 6px; width: 300px; height: 46px; border-radius: 23px;
+  background: #000; border: 1px solid rgba(255, 255, 255, .09);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .06);
+  color: #eaeaea; font-size: 13px; overflow: hidden;
+  transform: translateY(-64px) scale(.6); opacity: 0;
+  transition: transform .42s cubic-bezier(.2, 1.3, .3, 1), opacity .2s ease;
+}
+.island.open { transform: none; opacity: 1; }
+.island-track { transition: transform .35s cubic-bezier(.2, 1, .3, 1); height: 200%; }
+.island-page { height: 50%; display: flex; align-items: center; justify-content: center; gap: 2px; padding: 0 18px; white-space: nowrap; }
+.island-page .dot { width: 7px; height: 7px; border-radius: 50%; background: #555; margin-right: 8px; }
+.island-page .dot.good { background: var(--good); box-shadow: 0 0 8px var(--good); }
+.island-dim { color: #8a8a8a; }
+.island-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, .14); margin: 0 12px; }
+.island-btn {
+  width: 38px; height: 32px; margin: 0 3px; border: 0; border-radius: 16px; background: transparent; color: #d8d8d8;
+  display: grid; place-items: center; cursor: pointer; transition: background .15s, transform .15s;
+}
+.island-btn:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.island-btn:active, .island-btn.busy { transform: scale(.88); background: rgba(255, 255, 255, .16); }
+.island-banner { height: 100%; display: flex; align-items: center; justify-content: center; padding: 0 18px; text-align: center; font-size: 12.5px; animation: pop .4s var(--spring, ease); }
+.island-pager { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 4px; }
+.island-pager i { width: 4px; height: 4px; border-radius: 50%; background: rgba(255, 255, 255, .2); }
+.island-pager i.on { background: rgba(255, 255, 255, .75); }

@@ -93,6 +93,10 @@ export type Instance = {
   muted: boolean;
   in_server: boolean | null;
   last_active: number;
+  cpu: number;
+  ram_mb: number;
+  fps_cap: number;
+  kicked: string | null;
 };
 
 export type Outfit = { id: number; name: string; thumb: string | null };
@@ -118,6 +122,15 @@ export type Settings = {
   main_fps: number;
   all_low: boolean;
   eco_mode: boolean;
+  auto_arrange: "off" | "tile" | "focus";
+  alt_throttle: boolean;
+  alt_throttle_pct: number;
+  webhook_url: string;
+  discord_user_id: string;
+  notify_launch: boolean;
+  notify_rejoin: boolean;
+  kick_sound: boolean;
+  island: boolean;
   mute_alts: boolean;
   auto_hop: boolean;
   auto_hop_min_players: number;
@@ -192,6 +205,9 @@ export const api = {
   showClients: (minimize: boolean) => invoke<number>("clients_show", { minimize }),
   trimClients: () => invoke<number>("clients_trim"),
   antiAfkNow: () => invoke<number>("anti_afk_now"),
+  webhookTest: () => invoke<void>("webhook_test"),
+  islandStats: () => invoke<[number, number, number, number]>("island_stats"),
+  islandAction: (action: "tile" | "focus" | "minimize" | "front" | "afk") => invoke<void>("island_action", { action }),
   presence: () => invoke<Record<string, Presence>>("presence_list"),
   settings: () => invoke<Settings>("settings_get"),
   saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),

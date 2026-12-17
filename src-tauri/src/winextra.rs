@@ -21,6 +21,24 @@ mod imp {
         FindWindowExW, FindWindowW, GetClientRect, PostMessageW, HWND_MESSAGE, WM_CLOSE, WM_MOUSEMOVE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsZoomed, SetWindowLongPtrW,
+        SetWindowTextW, GWL_EXSTYLE, MB_ICONEXCLAMATION, SM_CXSCREEN, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, JobObjectCpuRateControlInformation,
+        JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+        JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        PROCESS_SYNCHRONIZE,
+    };
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsIconic,
         IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow, GW_OWNER, HWND_TOP, SWP_SHOWWINDOW,
         SW_MINIMIZE, SW_RESTORE,
@@ -142,10 +160,24 @@ mod imp {
                 rects.push((x0 + xs[(i % cols) as usize], y0 + ys[(i / cols) as usize], cw, ch));
             }
         }
+        // One window at a time with short pauses: Roblox resizes its own
+        // window when it's restored, and moving the next one too soon can
+        // leave windows half-placed.
         for (hwnd, (x, y, rw, rh)) in wins.iter().zip(rects) {
             unsafe {
-                ShowWindow(*hwnd, SW_RESTORE);
-                SetWindowPos(*hwnd, HWND_TOP, x, y, rw, rh, SWP_SHOWWINDOW);
+                if IsIconic(*hwnd) != 0 || IsZoomed(*hwnd) != 0 {
+                    ShowWindow(*hwnd, SW_RESTORE);
+                    sleep(Duration::from_millis(140));
+                }
+                for _ in 0..3 {
+                    SetWindowPos(*hwnd, HWND_TOP, x, y, rw, rh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                    sleep(Duration::from_millis(90));
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(*hwnd, &mut r);
+                    if (r.left - x).abs() <= 2 && (r.top - y).abs() <= 2 && (r.right - r.left - rw).abs() <= 2 {
+                        break;
+                    }
+                }
             }
         }
         wins.len()
@@ -155,6 +187,9 @@ mod imp {
     pub fn show_all(pids: &[u32], minimize: bool) -> usize {
         let mut n = 0;
         for hwnd in pids.iter().filter_map(|p| window_of(*p)) {
+            if n > 0 {
+                sleep(Duration::from_millis(60));
+            }
             unsafe {
                 ShowWindow(hwnd, if minimize { SW_MINIMIZE } else { SW_RESTORE });
                 if !minimize {
@@ -213,6 +248,120 @@ mod imp {
             bring_front(prev);
         }
         n
+    }
+
+    // ---- Titles, throttling, exit codes, misc -------------------------------
+
+    /// Sets the client's window title if it isn't already that.
+    pub fn set_title(pid: u32, title: &str) {
+        let Some(h) = window_of(pid) else { return };
+        let want: Vec<u16> = title.encode_utf16().collect();
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32) } as usize;
+        if buf[..n] != want[..] {
+            let mut z = want.clone();
+            z.push(0);
+            unsafe { SetWindowTextW(h, z.as_ptr()) };
+        }
+    }
+
+    static JOBS: Mutex<Option<HashMap<u32, isize>>> = Mutex::new(None);
+    static HANDLES: Mutex<Option<HashMap<u32, isize>>> = Mutex::new(None);
+
+    /// Caps a client's CPU use (percent of the whole machine), live. `None`
+    /// lifts the cap. Windows enforces it, so the client just runs slower.
+    pub fn throttle(pid: u32, percent: Option<u32>) -> bool {
+        let mut jobs = JOBS.lock().unwrap();
+        let jobs = jobs.get_or_insert_with(HashMap::new);
+        unsafe {
+            let job = match jobs.get(&pid) {
+                Some(j) => *j as windows_sys::Win32::Foundation::HANDLE,
+                None => {
+                    if percent.is_none() {
+                        return true;
+                    }
+                    let j = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                    if j.is_null() {
+                        return false;
+                    }
+                    let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                    if h.is_null() {
+                        CloseHandle(j);
+                        return false;
+                    }
+                    let ok = AssignProcessToJobObject(j, h) != 0;
+                    CloseHandle(h);
+                    if !ok {
+                        CloseHandle(j);
+                        return false;
+                    }
+                    jobs.insert(pid, j as isize);
+                    j
+                }
+            };
+            let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                ControlFlags: if percent.is_some() { JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP } else { 0 },
+                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: percent.unwrap_or(100).clamp(1, 100) * 100 },
+            };
+            SetInformationJobObject(
+                job,
+                JobObjectCpuRateControlInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            ) != 0
+        }
+    }
+
+    /// Keeps a handle to the process so its exit code can be read after it exits.
+    pub fn watch_exit(pid: u32) {
+        let mut hs = HANDLES.lock().unwrap();
+        let hs = hs.get_or_insert_with(HashMap::new);
+        if hs.contains_key(&pid) {
+            return;
+        }
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+        if !h.is_null() {
+            hs.insert(pid, h as isize);
+        }
+    }
+
+    /// Exit code of a watched process that has exited; forgets it.
+    pub fn exit_code(pid: u32) -> Option<u32> {
+        let h = HANDLES.lock().unwrap().as_mut()?.remove(&pid)? as windows_sys::Win32::Foundation::HANDLE;
+        let mut code = 0u32;
+        let ok = unsafe { GetExitCodeProcess(h, &mut code) } != 0;
+        unsafe { CloseHandle(h) };
+        if let Some(j) = JOBS.lock().unwrap().as_mut().and_then(|m| m.remove(&pid)) {
+            unsafe { CloseHandle(j as windows_sys::Win32::Foundation::HANDLE) };
+        }
+        ok.then_some(code)
+    }
+
+    pub fn beep() {
+        unsafe { MessageBeep(MB_ICONEXCLAMATION) };
+    }
+
+    /// Cursor position and the primary screen's width.
+    pub fn cursor() -> (i32, i32, i32) {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe {
+            GetCursorPos(&mut pt);
+            (pt.x, pt.y, GetSystemMetrics(SM_CXSCREEN))
+        }
+    }
+
+    /// Makes a window never take focus or show in the taskbar (the island).
+    pub fn make_overlay(hwnd: isize) {
+        unsafe {
+            let h = hwnd as HWND;
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize);
+        }
+    }
+
+    /// Shows a window without taking focus from the game.
+    pub fn show_quiet(hwnd: isize, show: bool) {
+        unsafe { ShowWindow(hwnd as HWND, if show { SW_SHOWNOACTIVATE } else { 0 }) };
     }
 
     // ---- Tray cleanup -------------------------------------------------------
@@ -346,6 +495,23 @@ mod imp {
     pub fn close_gracefully(_pid: u32) -> bool {
         false
     }
+    pub fn set_title(_pid: u32, _title: &str) {}
+    pub fn throttle(_pid: u32, _percent: Option<u32>) -> bool {
+        false
+    }
+    pub fn watch_exit(_pid: u32) {}
+    pub fn exit_code(_pid: u32) -> Option<u32> {
+        None
+    }
+    pub fn beep() {}
+    pub fn cursor() -> (i32, i32, i32) {
+        (0, 0, 0)
+    }
+    pub fn make_overlay(_hwnd: isize) {}
+    pub fn show_quiet(_hwnd: isize, _show: bool) {}
 }
 
-pub use imp::{anti_afk, close_gracefully, forget_tray, set_muted, show_all, tile, windows_of};
+pub use imp::{
+    anti_afk, beep, close_gracefully, cursor, exit_code, forget_tray, make_overlay, set_muted, set_title, show_all,
+    show_quiet, throttle, tile, watch_exit, windows_of,
+};

@@ -43,6 +43,13 @@ pub struct Instance {
     pub in_server: Option<bool>,
     #[serde(skip)]
     pub out_since: Option<u64>,
+    /// Live CPU use (% of the whole machine) and memory.
+    pub cpu: f32,
+    pub ram_mb: u64,
+    /// Frame rate cap this client started with (0 = Roblox's own).
+    pub fps_cap: u32,
+    /// Why it dropped out of its server, once it has.
+    pub kicked: Option<String>,
     /// Last time the user had this client focused and was giving input.
     pub last_active: u64,
     #[serde(skip)]
@@ -73,6 +80,10 @@ pub struct AppState {
     logs: Mutex<rbxlogs::Logs>,
     /// Tracker id of each recent launch -> (account, when).
     launch_ids: Mutex<HashMap<u64, (u64, u64)>>,
+    /// When to auto-arrange windows next (a client just got into a server).
+    arrange_due: Mutex<Option<u64>>,
+    /// Keep the island showing until this time (unix secs), for an event.
+    island_until: Mutex<u64>,
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -742,6 +753,10 @@ async fn track_new_client(
             muted,
             in_server: None,
             out_since: None,
+            cpu: 0.0,
+            ram_mb: 0,
+            fps_cap: fps_cap_for(&state, low_power),
+            kicked: None,
             last_active: store::now(),
             idle_notified: false,
         });
@@ -916,6 +931,14 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
             warning = Some("The first account couldn't launch, so the others weren't started.".into());
             break;
         }
+    }
+    let ok = results.iter().filter(|r| r.ok).count();
+    if ok > 0 {
+        let game = match target.place_id() {
+            Some(p) => state.api.game_detail(p).await.map(|g| g.name).unwrap_or_default(),
+            None => String::new(),
+        };
+        let _ = notify(&app, &state, "launch", &format!("Launched {ok} client{}", if ok == 1 { "" } else { "s" }), &game).await;
     }
     Ok(LaunchReport { results, warning })
 }
@@ -1197,6 +1220,114 @@ async fn anti_afk_now(app: AppHandle, state: S<'_>) -> Res<usize> {
     Ok(n)
 }
 
+/// The frame rate a client launched now would get.
+fn fps_cap_for(state: &AppState, low_power: bool) -> u32 {
+    state.store.read(|d| {
+        let s = &d.settings;
+        if low_power {
+            s.alt_fps
+        } else if s.low_power_alts {
+            s.main_fps
+        } else {
+            s.fps_cap.unwrap_or(0)
+        }
+    })
+}
+
+const LOGO: &str = "https://raw.githubusercontent.com/larpq/umbra/main/src-tauri/icons/128x128@2x.png";
+
+/// Tells the user something happened: the island, a sound for problems, and
+/// the Discord webhook when it's set up for this kind of event.
+/// `kind`: "kick" | "crash" | "rejoin" | "launch" | "test".
+async fn notify(app: &AppHandle, state: &AppState, kind: &str, title: &str, detail: &str) -> Res<()> {
+    let s = state.store.read(|d| d.settings.clone());
+    let problem = kind == "kick" || kind == "crash";
+    let _ = app.emit("island-event", format!("{title}{}{detail}", if detail.is_empty() { "" } else { " · " }));
+    *state.island_until.lock().unwrap() = now() + 5;
+    if problem && s.kick_sound {
+        winextra::beep();
+    }
+    let wanted = problem || kind == "test" || (kind == "rejoin" && s.notify_rejoin) || (kind == "launch" && s.notify_launch);
+    let url = s.webhook_url.trim();
+    if !wanted || url.is_empty() {
+        return Ok(());
+    }
+    let id = s.discord_user_id.trim();
+    let mention = if (problem || kind == "test") && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        format!("<@{id}>")
+    } else {
+        String::new()
+    };
+    let color = match kind {
+        "kick" | "crash" => 0xff6b6b,
+        "rejoin" => 0xfbbf24,
+        _ => 0x34d399,
+    };
+    let body = serde_json::json!({
+        "username": "Umbra",
+        "avatar_url": LOGO,
+        "content": mention,
+        "allowed_mentions": { "users": if mention.is_empty() { vec![] } else { vec![id.to_string()] } },
+        "embeds": [{ "title": title, "description": detail, "color": color, "timestamp": chrono_now() }],
+    });
+    state.api.post_webhook(url, &body).await.map_err(e)
+}
+
+fn chrono_now() -> String {
+    // RFC 3339 in UTC without pulling in a date library.
+    let t = now() as i64;
+    let (days, rem) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    let (h, m, sec) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(mo <= 2);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{sec:02}Z")
+}
+
+#[tauri::command]
+async fn webhook_test(app: AppHandle, state: S<'_>) -> Res<()> {
+    let state: Arc<AppState> = state.inner().clone();
+    notify(&app, &state, "test", "Umbra is connected", "Kicks, disconnects and crashes will be posted here.").await
+}
+
+#[tauri::command]
+fn island_stats(state: S<'_>) -> (usize, usize, f32, u64) {
+    let list = state.instances.lock().unwrap();
+    let active = list.iter().filter(|i| i.in_server != Some(false)).count();
+    let cpu = list.iter().map(|i| i.cpu).sum();
+    let ram = list.iter().map(|i| i.ram_mb).sum();
+    (list.len(), active, cpu, ram)
+}
+
+#[tauri::command]
+fn island_action(app: AppHandle, state: S<'_>, action: String) {
+    let st: Arc<AppState> = state.inner().clone();
+    if action == "afk" {
+        tauri::async_runtime::spawn(async move {
+            let n = run_anti_afk(&st, true).await;
+            let _ = app.emit("island-event", format!("Anti-AFK done for {n}"));
+        });
+        return;
+    }
+    std::thread::spawn(move || {
+        let pids = all_client_pids(&st);
+        match action.as_str() {
+            "tile" => drop(winextra::tile(&pids, false)),
+            "focus" => drop(winextra::tile(&pids, true)),
+            "minimize" => drop(winextra::show_all(&pids, true)),
+            "front" => drop(winextra::show_all(&pids, false)),
+            _ => {}
+        }
+    });
+}
+
 #[tauri::command]
 fn presence_list(state: S<'_>) -> HashMap<u64, roblox::Presence> {
     state.presence.lock().unwrap().clone()
@@ -1206,10 +1337,6 @@ fn presence_list(state: S<'_>) -> HashMap<u64, roblox::Presence> {
 /// covers its friends (use "Add each other"); accounts it can't see clearly
 /// are checked with their own session.
 async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
-    {
-        let st = state.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || st.logs.lock().unwrap().refresh()).await;
-    }
     let ids: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
     let Some(main) = state.main_id() else { return };
     if ids.is_empty() {
@@ -1248,18 +1375,31 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
         let _ = app.emit("presence", map.clone());
     }
 
-    // Check each client against where its account really is.
+}
+
+/// Checks each client against its own log (and presence as a fallback):
+/// in a server or not, which game, and whether it was kicked.
+async fn check_clients(app: &AppHandle, state: &Arc<AppState>) {
+    {
+        let st = state.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || st.logs.lock().unwrap().refresh()).await;
+    }
+    let map = state.presence.lock().unwrap().clone();
+    let mut emit = false;
+    let mut kicked: Vec<(String, Option<String>, String)> = Vec::new();
+    let mut joined = false;
     let t = now();
     let mut renamed = Vec::new();
     let mut drop_out = Vec::new();
-    let mut emit = false;
     {
         let mut list = state.instances.lock().unwrap();
         let logs = state.logs.lock().unwrap();
         for i in list.iter_mut() {
             // The client's own log is the most reliable source; Roblox's
             // presence fills in when there is no log for this client.
-            let (inside, where_) = match logs.state_for(i.user_id, i.started_at) {
+            let log = logs.state_for(i.user_id, i.started_at);
+            let log_left = log == Some(rbxlogs::State::Left);
+            let (inside, where_) = match log {
                 Some(rbxlogs::State::InServer { place_id, job_id }) => (Some(true), Some((place_id, job_id))),
                 Some(rbxlogs::State::Joining { .. }) => (None, None),
                 Some(rbxlogs::State::Left) => (Some(false), None),
@@ -1274,6 +1414,10 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
                 continue;
             };
             if i.in_server != Some(inside) {
+                if inside {
+                    joined = true;
+                    i.kicked = None;
+                }
                 i.in_server = Some(inside);
                 emit = true;
             }
@@ -1294,9 +1438,19 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
                 }
             } else {
                 let since = *i.out_since.get_or_insert(t);
-                // Disconnected but the window is still open (kick or error
-                // screen): close it so auto-rejoin starts it again.
-                if i.auto_rejoin && t.saturating_sub(since) >= 90 && t.saturating_sub(i.started_at) >= 150 {
+                // The log says it left but the window is still open a few
+                // seconds later: that's a kick or disconnect screen, not the
+                // user closing Roblox.
+                if log_left && i.kicked.is_none() && t.saturating_sub(since) >= 4 {
+                    let why = rbxlogs::reason_text(logs.reason_for(i.user_id, i.started_at));
+                    i.kicked = Some(why.clone());
+                    kicked.push((i.username.clone(), i.place_name.clone(), why));
+                    emit = true;
+                }
+                // Disconnected but the window is still open: close it so
+                // auto-rejoin starts it again.
+                let wait = if i.kicked.is_some() { 8 } else { 90 };
+                if i.auto_rejoin && t.saturating_sub(since) >= wait && t.saturating_sub(i.started_at) >= 60 {
                     if let Some(place) = i.target.place_id() {
                         if !i.target.is_private() {
                             i.target = Target::Game { place_id: place };
@@ -1307,6 +1461,20 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
                 }
             }
         }
+    }
+    if joined {
+        let mode = state.store.read(|d| d.settings.auto_arrange.clone());
+        if mode != "off" {
+            *state.arrange_due.lock().unwrap() = Some(now() + 3);
+        }
+    }
+    for (name, game, why) in kicked {
+        let title = format!("{name} dropped out");
+        let detail = match game {
+            Some(g) => format!("{why} in {g}"),
+            None => why,
+        };
+        let _ = notify(app, state, "kick", &title, &detail).await;
     }
     for (pid, name) in drop_out {
         let _ = app.emit("toast", format!("{name} isn't in a server anymore, rejoining"));
@@ -1325,6 +1493,7 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
         state.emit_instances(app);
     }
 }
+
 
 /// Finds Roblox clients Umbra isn't tracking (started elsewhere, or lost
 /// track of) and, when presence makes it clear, matches one to the account
@@ -1433,10 +1602,53 @@ async fn adopt(app: &AppHandle, state: &Arc<AppState>, pid: u32, user_id: u64, p
         muted,
         in_server: Some(true),
         out_since: None,
+        cpu: 0.0,
+        ram_mb: 0,
+        fps_cap: 0,
+        kicked: None,
         last_active: now(),
         idle_notified: false,
     });
     state.emit_instances(app);
+}
+
+/// Per-tick upkeep for every client: CPU and memory figures, the window
+/// title, the live CPU cap for alts, and a handle for reading its exit code.
+fn client_upkeep(state: &AppState) {
+    static SYS: Mutex<Option<System>> = Mutex::new(None);
+    let (throttle_on, pct) = state.store.read(|d| (d.settings.alt_throttle, d.settings.alt_throttle_pct));
+    let main = state.main_id();
+    let list: Vec<(u32, u64, String)> =
+        state.instances.lock().unwrap().iter().map(|i| (i.pid, i.user_id, i.username.clone())).collect();
+    if list.is_empty() {
+        return;
+    }
+    let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32;
+    let mut guard = SYS.lock().unwrap();
+    let sys = guard.get_or_insert_with(System::new);
+    let pids: Vec<sysinfo::Pid> = list.iter().map(|(p, _, _)| sysinfo::Pid::from_u32(*p)).collect();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&pids),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory(),
+    );
+    let mut stats = HashMap::new();
+    for (pid, user, name) in &list {
+        if let Some(p) = sys.process(sysinfo::Pid::from_u32(*pid)) {
+            stats.insert(*pid, (p.cpu_usage() / ncpu, p.memory() / (1024 * 1024)));
+        }
+        winextra::watch_exit(*pid);
+        winextra::set_title(*pid, &format!("Roblox · {name}"));
+        let alt = main.is_some() && main != Some(*user);
+        winextra::throttle(*pid, (throttle_on && alt).then_some(pct.clamp(1, 100)));
+    }
+    drop(guard);
+    for i in state.instances.lock().unwrap().iter_mut() {
+        if let Some((c, m)) = stats.get(&i.pid) {
+            i.cpu = *c;
+            i.ram_mb = *m;
+        }
+    }
 }
 
 /// Keeps each client's mute in line with its setting. Runs repeatedly because
@@ -1544,9 +1756,39 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
             tick += 1;
             update_presence(&state);
             check_idle(&app, &state);
-            if tick.is_multiple_of(2) {
+            {
                 let st = state.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || apply_mutes(&st)).await;
+                let mutes = tick.is_multiple_of(2);
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if mutes {
+                        apply_mutes(&st);
+                    }
+                    client_upkeep(&st);
+                })
+                .await;
+            }
+            if !state.instances.lock().unwrap().is_empty() {
+                state.emit_instances(&app);
+            }
+            // Every 3 s: what each client's log says (kicks, joins, teleports).
+            {
+                let (a, st) = (app.clone(), state.clone());
+                tauri::async_runtime::spawn(async move { check_clients(&a, &st).await });
+            }
+            // Auto-arrange a moment after a client gets into a server.
+            let due = *state.arrange_due.lock().unwrap();
+            if due.is_some_and(|d| now() >= d) {
+                *state.arrange_due.lock().unwrap() = None;
+                let mode = state.store.read(|d| d.settings.auto_arrange.clone());
+                let st = state.clone();
+                std::thread::spawn(move || {
+                    let pids = all_client_pids(&st);
+                    match mode.as_str() {
+                        "tile" => drop(winextra::tile(&pids, false)),
+                        "focus" => drop(winextra::tile(&pids, true)),
+                        _ => {}
+                    }
+                });
             }
             // Every 15 s: where is every account, really?
             if tick % 5 == 2 {
@@ -1670,6 +1912,19 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
                 continue;
             }
             state.emit_instances(&app);
+            // A client that exits with an error code (and wasn't closed by
+            // Umbra, which forgets it first) crashed.
+            for inst in &dead {
+                let code = winextra::exit_code(inst.pid);
+                if inst.kicked.is_none() && code.is_some_and(|c| c != 0) {
+                    let detail = format!(
+                        "exit code {:#x}{}",
+                        code.unwrap_or(0),
+                        inst.place_name.as_ref().map(|g| format!(" in {g}")).unwrap_or_default()
+                    );
+                    let _ = notify(&app, &state, "crash", &format!("{} crashed", inst.username), &detail).await;
+                }
+            }
             for inst in dead.into_iter().filter(|i| i.auto_rejoin) {
                 let allowed = {
                     let mut r = state.rejoins.lock().unwrap();
@@ -1692,6 +1947,7 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let _ = app.emit("toast", format!("Rejoining {}", inst.username));
+                    let _ = notify(&app, &state, "rejoin", &format!("Rejoining {}", inst.username), inst.place_name.as_deref().unwrap_or("")).await;
                     if let Err(err) = launch_one(&app, &state, inst.user_id, &inst.target, true).await {
                         let _ = app.emit("toast", format!("Rejoin failed for {}: {err}", inst.username));
                     }
@@ -1772,6 +2028,81 @@ fn show_main(app: &AppHandle) {
     let _ = w.show();
     let _ = w.unminimize();
     let _ = w.set_focus();
+}
+
+/// The island: a small overlay at the top centre of the main screen that
+/// opens when the cursor touches the top edge there, or briefly on events.
+/// It never takes focus from the game.
+fn setup_island(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
+    let win = tauri::WebviewWindowBuilder::new(app, "island", tauri::WebviewUrl::App("index.html".into()))
+        .title("Umbra island")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .inner_size(420.0, 132.0)
+        .build()?;
+    if let Some(m) = win.primary_monitor()? {
+        let size = win.outer_size()?;
+        let x = m.position().x + (m.size().width as i32 - size.width as i32) / 2;
+        win.set_position(tauri::PhysicalPosition { x, y: m.position().y })?;
+    }
+    #[cfg(windows)]
+    let hwnd = win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let hwnd = 0isize;
+    winextra::make_overlay(hwnd);
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut open = false;
+        let mut close_at: Option<std::time::Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(70));
+            let Some(win) = app.get_webview_window("island") else { return };
+            let enabled = state.store.read(|d| d.settings.island);
+            let (x, y, sw) = winextra::cursor();
+            let (pos, size) = match (win.outer_position(), win.outer_size()) {
+                (Ok(p), Ok(s)) => (p, s),
+                _ => continue,
+            };
+            let center = pos.x + size.width as i32 / 2;
+            let _ = sw;
+            let at_top = y <= pos.y + 3 && (x - center).abs() < 170;
+            let over = x >= pos.x - 12 && x <= pos.x + size.width as i32 + 12 && y <= pos.y + size.height as i32 + 12;
+            let flash = now() < *state.island_until.lock().unwrap();
+            let want = enabled && (at_top || (open && over) || flash);
+            if want {
+                if close_at.take().is_some() {
+                    // The cursor came back while it was closing: open it again.
+                    let _ = app.emit_to("island", "island-open", true);
+                }
+                if !open {
+                    open = true;
+                    winextra::show_quiet(hwnd, true);
+                    let _ = app.emit_to("island", "island-open", true);
+                }
+            } else if open {
+                match close_at {
+                    None => {
+                        close_at = Some(std::time::Instant::now() + Duration::from_millis(300));
+                        let _ = app.emit_to("island", "island-open", false);
+                    }
+                    Some(t) if std::time::Instant::now() >= t => {
+                        open = false;
+                        close_at = None;
+                        winextra::show_quiet(hwnd, false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -1888,6 +2219,8 @@ pub fn run() {
                 presence: Mutex::new(HashMap::new()),
                 logs: Mutex::new(rbxlogs::Logs::default()),
                 launch_ids: Mutex::new(HashMap::new()),
+                arrange_due: Mutex::new(None),
+                island_until: Mutex::new(0),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {
@@ -1898,7 +2231,10 @@ pub fn run() {
             }
             start_watcher(app.handle().clone(), state.clone());
             setup_tray(app)?;
-            app.manage(state);
+            app.manage(state.clone());
+            if let Err(err) = setup_island(app.handle(), state) {
+                eprintln!("island: {err}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1933,6 +2269,9 @@ pub fn run() {
             instance_set_muted,
             tile_windows,
             clients_show,
+            webhook_test,
+            island_stats,
+            island_action,
             presence_list,
             clients_trim,
             anti_afk_now,

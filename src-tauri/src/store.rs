@@ -58,6 +58,20 @@ pub struct Settings {
     /// Umbra itself uses as little as possible: no effects, slower checks,
     /// and the window is unloaded when hidden to the tray.
     pub eco_mode: bool,
+    /// Arrange windows whenever a client gets into a server: "off" | "tile" | "focus".
+    pub auto_arrange: String,
+    /// Cap alts' CPU (live) to this percent of the machine when on.
+    pub alt_throttle: bool,
+    pub alt_throttle_pct: u32,
+    /// Discord webhook alerts.
+    pub webhook_url: String,
+    pub discord_user_id: String,
+    pub notify_launch: bool,
+    pub notify_rejoin: bool,
+    /// Play a sound when a client is kicked, disconnects or crashes.
+    pub kick_sound: bool,
+    /// The island at the top centre of the screen.
+    pub island: bool,
     /// Alts start muted (per-client, through Windows' volume mixer).
     pub mute_alts: bool,
     /// Moves the group to a busier server when the main's server drops
@@ -117,6 +131,15 @@ impl Default for Settings {
             main_fps: 60,
             all_low: false,
             eco_mode: false,
+            auto_arrange: "off".into(),
+            alt_throttle: false,
+            alt_throttle_pct: 3,
+            webhook_url: String::new(),
+            discord_user_id: String::new(),
+            notify_launch: false,
+            notify_rejoin: false,
+            kick_sound: true,
+            island: true,
             mute_alts: false,
             auto_hop: false,
             auto_hop_min_players: 6,

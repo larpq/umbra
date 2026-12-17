@@ -146,6 +146,7 @@ export default function Running({ instances }: { instances: Instance[] }) {
                           {a?.is_main && <span className="main-tag">Main</span>}
                           {i.low_power && <span className="badge">Low power</span>}
                           {i.muted && <span className="badge">Muted</span>}
+                          <span className="badge">{i.fps_cap} FPS cap</span>
                         </div>
                         <div className="hint flex" style={{ gap: 6 }}>
                           {i.in_server === false ? (
@@ -160,8 +161,10 @@ export default function Running({ instances }: { instances: Instance[] }) {
                               {idle < 60 ? "Active" : `Idle ${dur(idle)}`} · up {dur(Math.floor(Date.now() / 1000 - i.started_at))}
                             </>
                           )}
+                          {i.kicked && <span style={{ color: "var(--bad)" }}> · {i.kicked}</span>}
                         </div>
                       </div>
+                      <Stats pid={i.pid} cpu={i.cpu} ram={i.ram_mb} />
                       <button
                         className="btn sm ghost icon-only"
                         onClick={() => api.setMuted(i.pid, !i.muted)}
@@ -252,4 +255,29 @@ function dur(s: number) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : m ? `${m}m` : `${s % 60}s`;
+}
+
+const history = new Map<number, number[]>();
+
+/** CPU and RAM for one client, with a small CPU sparkline of the last ~20 readings. */
+function Stats({ pid, cpu, ram }: { pid: number; cpu: number; ram: number }) {
+  const h = history.get(pid) ?? [];
+  if (h[h.length - 1] !== cpu || h.length === 0) {
+    h.push(cpu);
+    if (h.length > 20) h.shift();
+    history.set(pid, h);
+  }
+  const max = Math.max(10, ...h);
+  const pts = h.map((v, k) => `${(k / 19) * 56},${18 - (v / max) * 16}`).join(" ");
+  return (
+    <div className="stats" title="CPU and memory of this client">
+      <svg width="56" height="20" aria-hidden>
+        <polyline points={pts} fill="none" stroke="currentColor" strokeWidth="1.4" />
+      </svg>
+      <div className="stat-text">
+        <span>{cpu.toFixed(0)}% CPU</span>
+        <span>{ram >= 1024 ? `${(ram / 1024).toFixed(1)} GB` : `${ram} MB`}</span>
+      </div>
+    </div>
+  );
 }

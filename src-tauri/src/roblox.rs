@@ -572,6 +572,21 @@ impl Api {
         Some((place, job))
     }
 
+    /// Posts a message to a Discord webhook (only Discord's own webhook URLs).
+    pub async fn post_webhook(&self, url: &str, body: &Value) -> Result<()> {
+        let ok = ["https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/", "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/"]
+            .iter()
+            .any(|p| url.starts_with(p));
+        if !ok {
+            bail!("That isn't a Discord webhook link");
+        }
+        let r = self.http.post(url).json(body).send().await?;
+        if !r.status().is_success() {
+            bail!("Discord answered {}", r.status());
+        }
+        Ok(())
+    }
+
     /// Presence for up to 100 users, as seen by the account whose cookie is
     /// used. Server details only show for that account itself and its
     /// friends (when their privacy allows).
