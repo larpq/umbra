@@ -572,6 +572,45 @@ impl Api {
         Some((place, job))
     }
 
+    /// Presence for up to 100 users, as seen by the account whose cookie is
+    /// used. Server details only show for that account itself and its
+    /// friends (when their privacy allows).
+    pub async fn presences(&self, ids: &[u64], cookie: &str) -> Result<HashMap<u64, Presence>> {
+        let (v, _) = self
+            .send(
+                Method::POST,
+                "https://presence.roblox.com/v1/presence/users",
+                cookie,
+                Some(json!({ "userIds": ids })),
+            )
+            .await?;
+        Ok(v["userPresences"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|p| {
+                (
+                    u(p, "userId"),
+                    Presence {
+                        kind: match u(p, "userPresenceType") {
+                            1 => "online",
+                            2 => "in_game",
+                            3 => "studio",
+                            4 => "invisible",
+                            _ => "offline",
+                        }
+                        .into(),
+                        place_id: p["placeId"].as_u64(),
+                        universe_id: p["universeId"].as_u64(),
+                        job_id: p["gameId"].as_str().map(|s| s.to_string()),
+                        location: s(p, "lastLocation"),
+                    },
+                )
+            })
+            .collect())
+    }
+
     /// "Friends", "NotFriends", "RequestSent" or "RequestReceived" for each id.
     pub async fn friend_statuses(&self, user_id: u64, others: &[u64], cookie: &str) -> Result<HashMap<u64, String>> {
         let list = others.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
@@ -727,4 +766,14 @@ impl Api {
 
 fn short(url: &str) -> String {
     url.split('?').next().unwrap_or(url).to_string()
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Presence {
+    /// "offline" | "online" | "in_game" | "studio" | "invisible"
+    pub kind: String,
+    pub place_id: Option<u64>,
+    pub universe_id: Option<u64>,
+    pub job_id: Option<String>,
+    pub location: String,
 }

@@ -37,6 +37,11 @@ pub struct Instance {
     pub low_power: bool,
     /// Audio muted through Windows' per-app volume.
     pub muted: bool,
+    /// Whether Roblox's presence says this account is in a server right now
+    /// (None until the first check).
+    pub in_server: Option<bool>,
+    #[serde(skip)]
+    pub out_since: Option<u64>,
     /// Last time the user had this client focused and was giving input.
     pub last_active: u64,
     #[serde(skip)]
@@ -61,6 +66,8 @@ pub struct AppState {
     /// Windows each Roblox client owns, remembered so its tray icon can be
     /// removed after the client exits.
     client_windows: Mutex<HashMap<u32, Vec<isize>>>,
+    /// Latest Roblox presence of every account.
+    presence: Mutex<HashMap<u64, roblox::Presence>>,
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -701,6 +708,8 @@ async fn track_new_client(
             auto_rejoin,
             low_power,
             muted,
+            in_server: None,
+            out_since: None,
             last_active: store::now(),
             idle_notified: false,
         });
@@ -1164,6 +1173,119 @@ async fn anti_afk_now(app: AppHandle, state: S<'_>) -> Res<usize> {
     Ok(n)
 }
 
+#[tauri::command]
+fn presence_list(state: S<'_>) -> HashMap<u64, roblox::Presence> {
+    state.presence.lock().unwrap().clone()
+}
+
+/// Asks Roblox where every account is. One request through the main account
+/// covers its friends (use "Add each other"); accounts it can't see clearly
+/// are checked with their own session.
+async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
+    let ids: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
+    let Some(main) = state.main_id() else { return };
+    if ids.is_empty() {
+        return;
+    }
+    let mut map = HashMap::new();
+    if let Ok(c) = state.cookie(main) {
+        for chunk in ids.chunks(100) {
+            if let Ok(m) = state.api.presences(chunk, &c).await {
+                map.extend(m);
+            }
+        }
+    }
+    let running: HashSet<u64> = state.instances.lock().unwrap().iter().map(|i| i.user_id).collect();
+    for id in &ids {
+        let p = map.get(id);
+        let unclear = match p {
+            None => true,
+            Some(p) => (p.kind == "in_game" && p.job_id.is_none()) || (running.contains(id) && p.kind != "in_game"),
+        };
+        if unclear && *id != main {
+            if let Ok(c) = state.cookie(*id) {
+                if let Ok(m) = state.api.presences(&[*id], &c).await {
+                    map.extend(m);
+                }
+            }
+        }
+    }
+    if map.is_empty() {
+        return;
+    }
+    let changed = {
+        let mut cur = state.presence.lock().unwrap();
+        let changed = *cur != map;
+        *cur = map.clone();
+        changed
+    };
+    if changed {
+        let _ = app.emit("presence", map.clone());
+    }
+
+    // Check each client against where its account really is.
+    let t = now();
+    let mut renamed = Vec::new();
+    let mut drop_out = Vec::new();
+    let mut emit = false;
+    {
+        let mut list = state.instances.lock().unwrap();
+        for i in list.iter_mut() {
+            let Some(p) = map.get(&i.user_id) else { continue };
+            let inside = p.kind == "in_game";
+            if i.in_server != Some(inside) {
+                i.in_server = Some(inside);
+                emit = true;
+            }
+            if inside {
+                i.out_since = None;
+                if let (Some(place), Some(job)) = (p.place_id, p.job_id.clone()) {
+                    // Follow teleports and joins into other places.
+                    if i.target.place_id() != Some(place) {
+                        renamed.push((i.pid, place));
+                    }
+                    if !i.target.is_private() {
+                        let next = Target::Server { place_id: place, job_id: job };
+                        if i.target != next {
+                            i.target = next;
+                            emit = true;
+                        }
+                    }
+                }
+            } else {
+                let since = *i.out_since.get_or_insert(t);
+                // Disconnected but the window is still open (kick or error
+                // screen): close it so auto-rejoin starts it again.
+                if i.auto_rejoin && t.saturating_sub(since) >= 90 && t.saturating_sub(i.started_at) >= 150 {
+                    if let Some(place) = i.target.place_id() {
+                        if !i.target.is_private() {
+                            i.target = Target::Game { place_id: place };
+                        }
+                    }
+                    drop_out.push((i.pid, i.username.clone()));
+                    i.out_since = None;
+                }
+            }
+        }
+    }
+    for (pid, name) in drop_out {
+        let _ = app.emit("toast", format!("{name} isn't in a server anymore, rejoining"));
+        std::thread::spawn(move || close_clients(&[pid]));
+    }
+    for (pid, place) in renamed {
+        if let Ok(g) = state.api.game_detail(place).await {
+            if let Some(i) = state.instances.lock().unwrap().iter_mut().find(|i| i.pid == pid) {
+                i.place_name = Some(g.name);
+                i.place_icon = g.icon;
+            }
+            emit = true;
+        }
+    }
+    if emit {
+        state.emit_instances(app);
+    }
+}
+
 /// Finds Roblox clients Umbra isn't tracking (started elsewhere, or lost
 /// track of) and, when presence makes it clear, matches one to the account
 /// playing in it. The main account is matched first.
@@ -1235,6 +1357,8 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         auto_rejoin: false,
         low_power,
         muted,
+        in_server: Some(true),
+        out_since: None,
         last_active: now(),
         idle_notified: false,
     });
@@ -1349,6 +1473,11 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
             if tick.is_multiple_of(2) {
                 let st = state.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || apply_mutes(&st)).await;
+            }
+            // Every 15 s: where is every account, really?
+            if tick % 5 == 2 {
+                let (a, st) = (app.clone(), state.clone());
+                tauri::async_runtime::spawn(async move { refresh_presence(&a, &st).await });
             }
             // Every 30 s: pick up clients Umbra isn't tracking.
             if tick % 10 == 5 {
@@ -1639,6 +1768,7 @@ pub fn run() {
                 rpc: discord::Rpc::start(),
                 main_job: Mutex::new(None),
                 client_windows: Mutex::new(HashMap::new()),
+                presence: Mutex::new(HashMap::new()),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {
@@ -1684,6 +1814,7 @@ pub fn run() {
             instance_set_muted,
             tile_windows,
             clients_show,
+            presence_list,
             clients_trim,
             anti_afk_now,
             instance_focus,

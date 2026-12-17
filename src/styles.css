@@ -80,8 +80,10 @@ h2 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: upper
 /* ---- Dock ------------------------------------------------------------ */
 .dock-anchor { position: fixed; left: 0; right: 0; bottom: 14px; display: flex; justify-content: center; z-index: 40; pointer-events: none; }
 .dock-wrap { position: relative; pointer-events: auto; }
-.dock-glass { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255, 255, 255, .12), rgba(255, 255, 255, .02) 40%, rgba(255, 255, 255, .05)), rgba(14, 14, 16, .62); backdrop-filter: blur(30px) saturate(170%); }
-.dock-stroke { position: absolute; inset: 0; pointer-events: none; filter: drop-shadow(0 10px 30px rgba(0, 0, 0, .6)); }
+.dock-blur { position: absolute; backdrop-filter: blur(30px) saturate(170%); box-shadow: 0 12px 34px rgba(0, 0, 0, .55); }
+.dock-svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.dock-fill { fill: rgba(14, 14, 16, .62); }
+.dock-sheen { fill: url(#dockSheen); }
 .dock-items { position: absolute; left: 0; right: 0; display: flex; align-items: center; }
 .dock-tile { position: relative; display: grid; place-items: center; border-radius: 13px; color: #cfcfd4; transform-origin: 50% 100%; will-change: transform;
   background: linear-gradient(180deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, .03)), rgba(0, 0, 0, .35);
@@ -278,7 +280,9 @@ select.input option { background: #111; }
 .no-glass .status-pill, .no-glass .menu, .no-glass .modal, .no-glass .toast, .no-glass .outfit, .no-glass .render {
   background: #0b0b0c; backdrop-filter: none; box-shadow: none; border-color: #1d1d1f;
 }
-.no-glass .dock-glass { background: #0b0b0c; backdrop-filter: none; }
+.no-glass .dock-blur { backdrop-filter: none; }
+.no-glass .dock-fill { fill: #0b0b0c; }
+.no-glass .dock-sheen { fill: none; }
 .no-glass .dock-tile:not(.on) { background: #151517; box-shadow: none; }
 .no-glass .game .art::after { display: none; }
 .no-glass .modal-bg { backdrop-filter: none; }

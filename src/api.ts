@@ -72,6 +72,14 @@ export type PrivateServer = {
   access_code: string | null;
 };
 
+export type Presence = {
+  kind: "offline" | "online" | "in_game" | "studio" | "invisible";
+  place_id: number | null;
+  universe_id: number | null;
+  job_id: string | null;
+  location: string;
+};
+
 export type Instance = {
   pid: number;
   user_id: number;
@@ -83,6 +91,7 @@ export type Instance = {
   auto_rejoin: boolean;
   low_power: boolean;
   muted: boolean;
+  in_server: boolean | null;
   last_active: number;
 };
 
@@ -181,6 +190,7 @@ export const api = {
   showClients: (minimize: boolean) => invoke<number>("clients_show", { minimize }),
   trimClients: () => invoke<number>("clients_trim"),
   antiAfkNow: () => invoke<number>("anti_afk_now"),
+  presence: () => invoke<Record<string, Presence>>("presence_list"),
   settings: () => invoke<Settings>("settings_get"),
   saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),
   status: () => invoke<{ multi_instance_active: boolean; roblox_running: number }>("status"),

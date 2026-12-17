@@ -1,9 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errText, type Instance } from "../api";
+import { listen } from "@tauri-apps/api/event";
+import { api, errText, type Instance, type Presence, type Target } from "../api";
 import { Avatar, Icon, Spinner, Toggle, useApp } from "../ui";
 
 export default function Running({ instances }: { instances: Instance[] }) {
-  const { accounts, go, toast, settings } = useApp();
+  const { accounts, go, toast, settings, play } = useApp();
+  const [presence, setPresence] = useState<Record<string, Presence>>({});
+  useEffect(() => {
+    api.presence().then(setPresence).catch(() => {});
+    const un = listen<Record<string, Presence>>("presence", (e) => setPresence(e.payload));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  // Accounts with no client open here, split by what Roblox says they're doing.
+  const running = new Set(instances.map((i) => i.user_id));
+  const notRunning = accounts.filter((a) => !running.has(a.user_id));
+  const idleAccounts = notRunning.filter((a) => presence[a.user_id]?.kind !== "in_game");
+  const elsewhere = notRunning.filter((a) => presence[a.user_id]?.kind === "in_game");
+
+  const addTo = (target: Target, ids: number[]) => play(target, ids);
   const [, tick] = useState(0);
   const [hopping, setHopping] = useState<string | null>(null);
   useEffect(() => {
@@ -100,12 +117,20 @@ export default function Running({ instances }: { instances: Instance[] }) {
                   {first.place_icon && <img src={first.place_icon} alt="" style={{ width: 28, height: 28, borderRadius: 8 }} />}
                   <h2 style={{ margin: 0 }}>{first.place_name ?? (first.target.kind === "follow" ? "Following a friend" : "Roblox")}</h2>
                 </div>
+                <div className="flex" style={{ gap: 8 }}>
+                {joinTarget(list) && idleAccounts.length > 0 && (
+                  <button className="btn sm" onClick={() => addTo(joinTarget(list)!, idleAccounts.map((a) => a.user_id))}
+                    title={`Launch ${idleAccounts.map((a) => a.alias ?? a.username).join(", ")} into this server`}>
+                    <Icon name="plus" size={14} /> Add {idleAccounts.length} not playing
+                  </button>
+                )}
                 {canHop && (
                   <button className="btn sm" disabled={hopping !== null} onClick={() => hop(key, list)}
                     title="Close these clients and rejoin them together in a different server">
                     {hopping === key ? <Spinner /> : <Icon name="refresh" size={14} />} Server hop
                   </button>
                 )}
+                </div>
               </div>
               <div className="panel rows">
                 {list.map((i) => {
@@ -123,8 +148,18 @@ export default function Running({ instances }: { instances: Instance[] }) {
                           {i.muted && <span className="badge">Muted</span>}
                         </div>
                         <div className="hint flex" style={{ gap: 6 }}>
-                          <span className={"dot" + (warn ? " warn" : idle < 60 ? " good" : "")} />
-                          {idle < 60 ? "Active" : `Idle ${dur(idle)}`} · up {dur(Math.floor(Date.now() / 1000 - i.started_at))}
+                          {i.in_server === false ? (
+                            <>
+                              <span className="dot bad" />
+                              Not in a server{i.auto_rejoin ? ", rejoining soon" : ""}
+                            </>
+                          ) : (
+                            <>
+                              <span className={"dot" + (warn ? " warn" : idle < 60 ? " good" : "")} />
+                              {i.in_server ? "In server · " : ""}
+                              {idle < 60 ? "Active" : `Idle ${dur(idle)}`} · up {dur(Math.floor(Date.now() / 1000 - i.started_at))}
+                            </>
+                          )}
                         </div>
                       </div>
                       <button
@@ -151,8 +186,66 @@ export default function Running({ instances }: { instances: Instance[] }) {
           );
         })
       )}
+
+      {notRunning.length > 0 && (
+        <section>
+          <h2 style={{ margin: "30px 0 12px" }}>Not in Umbra</h2>
+          <div className="panel rows">
+            {[...idleAccounts, ...elsewhere].map((a) => {
+              const p = presence[a.user_id];
+              const groupTarget = groups.length ? joinTarget(groups[0][1]) : null;
+              return (
+                <div className="row" key={a.user_id}>
+                  <Avatar src={a.headshot} size={32} />
+                  <div className="grow">
+                    <div className="title flex" style={{ gap: 8 }}>
+                      {a.alias ?? a.username}
+                      {a.is_main && <span className="main-tag">Main</span>}
+                    </div>
+                    <div className="hint flex" style={{ gap: 6 }}>
+                      <span className={"dot" + (p?.kind === "in_game" ? " good" : p?.kind === "online" || p?.kind === "studio" ? " warn" : "")} />
+                      {presenceText(p)}
+                    </div>
+                  </div>
+                  {p?.kind !== "in_game" && groupTarget && (
+                    <button className="btn sm" onClick={() => addTo(groupTarget, [a.user_id])}>
+                      Join {groups[0][1][0].place_name ?? "server"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="hint" style={{ marginTop: 8 }}>
+            Status comes from Roblox, checked every 15 seconds through your main account. Accounts that aren't friends with your main are checked with their own session; use Add each other on Accounts to make this faster.
+          </div>
+        </section>
+      )}
     </div>
   );
+}
+
+/** Where to send extra accounts so they land with this group: the main's
+ * server if it's here, otherwise the first client's. */
+function joinTarget(list: Instance[]): Target | null {
+  const t = list.find((i) => i.target.kind === "server")?.target ?? list[0]?.target;
+  return t && t.kind !== "follow" ? t : null;
+}
+
+function presenceText(p?: Presence) {
+  if (!p) return "Checking…";
+  switch (p.kind) {
+    case "in_game":
+      return p.location ? `Playing ${p.location} outside Umbra` : "In a game outside Umbra";
+    case "online":
+      return "Online, not playing";
+    case "studio":
+      return "In Roblox Studio";
+    case "invisible":
+      return "Hidden";
+    default:
+      return "Not playing";
+  }
 }
 
 function dur(s: number) {
