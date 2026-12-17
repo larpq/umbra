@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errText, type Settings } from "../api";
 import { Toggle, useApp } from "../ui";
 
@@ -75,6 +76,16 @@ export default function SettingsPage() {
         <Row label="Others follow main" help="With several accounts, your main account joins first and the rest join its exact server.">
           <Toggle on={s.follow_main} onChange={(v) => update({ follow_main: v })} />
         </Row>
+        <Row label="Low-power alts" help="Accounts other than your main run at low priority in Windows efficiency mode, with trimmed memory, lowest graphics and a low frame rate. Your main keeps your normal settings.">
+          <Toggle on={s.low_power_alts} onChange={(v) => update({ low_power_alts: v })} />
+        </Row>
+        {s.low_power_alts && (
+          <Row label="Alt frame rate" help="Frame rate cap for alt accounts.">
+            <select className="input" value={s.alt_fps} onChange={(e) => update({ alt_fps: Number(e.target.value) })}>
+              {[5, 10, 15, 20, 30, 45, 60].map((f) => <option key={f} value={f}>{f} FPS</option>)}
+            </select>
+          </Row>
+        )}
         <Row label="Auto-rejoin by default" help="Relaunch a client into the same place if it closes or crashes. You can switch this per client on the Running page.">
           <Toggle on={s.auto_rejoin} onChange={(v) => update({ auto_rejoin: v })} />
         </Row>
@@ -86,6 +97,27 @@ export default function SettingsPage() {
             <option value="high">High</option>
           </select>
         </Row>
+      </div>
+
+      <h2>Discord</h2>
+      <div className="panel rows">
+        <Row label="Show what you're playing" help="Your Discord profile shows the game, its icon and how long you've played. Discord has to be open.">
+          <Toggle on={s.discord_rpc} onChange={(v) => update({ discord_rpc: v })} />
+        </Row>
+        {s.discord_rpc && (
+          <>
+            <Row label="Discord application ID" help="Discord needs an app to show status under. Create a free one named Umbra in the Discord Developer Portal and paste its Application ID here.">
+              <div className="flex" style={{ gap: 6 }}>
+                <button className="btn sm ghost" onClick={() => openUrl("https://discord.com/developers/applications")}>Open portal</button>
+                <input className="input" style={{ width: 200 }} placeholder="123456789012345678" defaultValue={s.discord_app_id}
+                  onBlur={(e) => update({ discord_app_id: e.target.value.replace(/\D/g, "") })} />
+              </div>
+            </Row>
+            <Row label="Join button" help="Adds a Join server button to your status so friends can join your main account's server.">
+              <Toggle on={s.discord_join_button} onChange={(v) => update({ discord_join_button: v })} />
+            </Row>
+          </>
+        )}
       </div>
 
       <div className="flex" style={{ justifyContent: "space-between", marginTop: 28, marginBottom: 12 }}>

@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText, accountName, type Account, type Instance, type Target } from "./api";
 import { AppCtx, Avatar, Icon, useApp, type Route } from "./ui";
+import { Dock } from "./dock";
 import Home from "./pages/Home";
 import Discover from "./pages/Discover";
 import Game from "./pages/Game";
@@ -36,6 +37,7 @@ export default function App() {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [launching, setLaunching] = useState(false);
   const [multi, setMulti] = useState(false);
+  const [ambient, setAmbient] = useState<string | null>(null);
 
   const toast = useCallback((msg: string, kind: Toast["kind"] = "info") => {
     const id = Math.random();
@@ -110,21 +112,30 @@ export default function App() {
   );
 
   const ctx = useMemo(
-    () => ({ accounts, reloadAccounts, selected, setSelected, go: setRoute, toast, play, launching }),
+    () => ({ accounts, reloadAccounts, selected, setSelected, go: setRoute, toast, play, launching, setAmbient }),
     [accounts, reloadAccounts, selected, setSelected, toast, play, launching],
   );
 
   const win = getCurrentWindow();
 
+  const activeNav = route.page === "game" ? "discover" : route.page;
+
   return (
     <AppCtx.Provider value={ctx}>
+      <div className="ambient" style={{ opacity: ambient ? 1 : 0 }}>
+        {ambient && <img key={ambient} src={ambient} alt="" />}
+      </div>
       <div className="app">
-        <header className="titlebar">
+        <header className="titlebar" data-tauri-drag-region>
           <div className="brand" data-tauri-drag-region>
             <div className="brand-mark" />
             Umbra
           </div>
           <div className="drag" data-tauri-drag-region />
+          <div className="status-pill" title="Multi-instance lets several Roblox windows run at once">
+            <span className={"dot" + (multi ? " good" : "")} />
+            {multi ? "Multi-instance" : "Single instance"}
+          </div>
           <PlayAs />
           <div className="winbtns">
             <button className="winbtn" onClick={() => win.minimize()} aria-label="Minimize">
@@ -139,24 +150,6 @@ export default function App() {
           </div>
         </header>
 
-        <nav className="side">
-          {NAV.map((n) => (
-            <button
-              key={n.page}
-              className={"nav" + (route.page === n.page || (route.page === "game" && n.page === "discover") ? " on" : "")}
-              onClick={() => setRoute({ page: n.page } as Route)}
-            >
-              <Icon name={n.icon} />
-              {n.label}
-              {n.page === "running" && instances.length > 0 && <span className="count">{instances.length}</span>}
-            </button>
-          ))}
-          <div className="side-foot" title="Multi-instance lets several Roblox windows run at once">
-            <span className={"dot" + (multi ? " good" : "")} />
-            {multi ? "Multi-instance on" : "Single instance"}
-          </div>
-        </nav>
-
         <main className="main" key={JSON.stringify(route)}>
           {route.page === "home" && <Home />}
           {route.page === "discover" && <Discover initial={route.query} />}
@@ -168,9 +161,25 @@ export default function App() {
         </main>
       </div>
 
+      <div className="dock-anchor">
+        <Dock
+          items={NAV.map((n) => ({
+            id: n.page,
+            label: n.label,
+            icon: n.icon,
+            badge: n.page === "running" ? instances.length : undefined,
+          }))}
+          active={activeNav}
+          onPick={(id) => {
+            if (id !== "home" && id !== "discover" && id !== "game") setAmbient(null);
+            setRoute({ page: id } as Route);
+          }}
+        />
+      </div>
+
       <div className="toasts">
         {toasts.map((t) => (
-          <div key={t.id} className={"toast " + t.kind}>
+          <div key={t.id} className={"toast glass " + t.kind}>
             <span className="dot" />
             {t.msg}
           </div>

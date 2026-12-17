@@ -1,3 +1,4 @@
+mod discord;
 mod launch;
 mod login;
 mod rbxsettings;
@@ -31,6 +32,7 @@ pub struct Instance {
     pub place_icon: Option<String>,
     pub started_at: u64,
     pub auto_rejoin: bool,
+    pub low_power: bool,
 }
 
 pub struct AppState {
@@ -41,6 +43,9 @@ pub struct AppState {
     rejoins: Mutex<HashMap<u64, Vec<u64>>>,
     heads: Mutex<HashMap<u64, String>>,
     multi_warning: Mutex<bool>,
+    rpc: discord::Rpc,
+    /// Server the main account is in, for the Discord join button.
+    main_job: Mutex<Option<(u64, String)>>,
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -548,12 +553,6 @@ fn prepare_roblox(state: &AppState) -> Option<String> {
         }
     }
     let _ = rbxsettings::apply_flags(&settings);
-    if let Some(cap) = settings.fps_cap {
-        let mut sys = System::new();
-        if launch::roblox_pids(&mut sys).is_empty() {
-            let _ = rbxsettings::apply_fps_cap(cap);
-        }
-    }
     *state.multi_warning.lock().unwrap() = warning.is_some();
     warning
 }
@@ -569,6 +568,18 @@ async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target
             return Err(err.to_string());
         }
     };
+    let (low_power, alt_fps, fps_cap) = {
+        let main = state.main_id();
+        state.store.read(|d| {
+            (
+                d.settings.low_power_alts && main.is_some() && main != Some(user_id),
+                d.settings.alt_fps,
+                d.settings.fps_cap,
+            )
+        })
+    };
+    apply_basic_for(state, low_power, alt_fps, fps_cap);
+
     let mut sys = System::new();
     let before = launch::roblox_pids(&mut sys);
     launch::spawn(&launch::launch_uri(&ticket, target)).map_err(e)?;
@@ -588,12 +599,13 @@ async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target
     let state = state.clone();
     let target = target.clone();
     tauri::async_runtime::spawn(async move {
-        track_new_client(app, state, before, user_id, username, target, auto_rejoin).await;
+        track_new_client(app, state, before, user_id, username, target, auto_rejoin, low_power).await;
     });
     Ok(())
 }
 
 /// Waits for the client we just started to appear and records it.
+#[allow(clippy::too_many_arguments)]
 async fn track_new_client(
     app: AppHandle,
     state: Arc<AppState>,
@@ -602,6 +614,7 @@ async fn track_new_client(
     username: String,
     target: Target,
     auto_rejoin: bool,
+    low_power: bool,
 ) {
     let mut sys = System::new();
     for _ in 0..120 {
@@ -629,8 +642,13 @@ async fn track_new_client(
         };
         let Some(pid) = pid else { continue };
 
-        let priority = state.store.read(|d| d.settings.priority.clone());
-        launch::set_priority(pid, &priority);
+        if low_power {
+            launch::set_priority(pid, "below_normal");
+            launch::efficiency_mode(pid);
+        } else {
+            let priority = state.store.read(|d| d.settings.priority.clone());
+            launch::set_priority(pid, &priority);
+        }
 
         let (place_name, place_icon) = match target.place_id() {
             Some(pid) => match state.api.game_detail(pid).await {
@@ -663,11 +681,91 @@ async fn track_new_client(
             place_icon,
             started_at: store::now(),
             auto_rejoin,
+            low_power,
         });
         state.emit_instances(&app);
         let _ = app.emit("library-changed", ());
         return;
     }
+}
+
+/// Roblox reads its frame rate cap and quality level from one shared file
+/// when a client starts. Alts get low values; the main account gets the
+/// user's own values back.
+fn apply_basic_for(state: &AppState, low_power: bool, alt_fps: u32, fps_cap: Option<u32>) {
+    if low_power {
+        let saved = state.store.read(|d| d.basic_restore);
+        if saved.is_none() {
+            let current = rbxsettings::read_basic();
+            let _ = state.store.write(|d| d.basic_restore = Some(current));
+        }
+        let _ = rbxsettings::write_basic(Some(alt_fps.clamp(5, 240) as i64), Some(1));
+    } else {
+        let saved = state.store.read(|d| d.basic_restore);
+        let (fps, quality) = saved.unwrap_or((None, None));
+        let fps = fps_cap.map(|c| c.clamp(30, 240) as i64).or(fps);
+        let _ = rbxsettings::write_basic(fps, quality);
+        if saved.is_some() {
+            let _ = state.store.write(|d| d.basic_restore = None);
+        }
+    }
+}
+
+/// Waits until a client for this account is open and has had a few seconds
+/// to read Roblox's settings file.
+async fn wait_until_started(state: &AppState, user_id: u64) {
+    for _ in 0..60 {
+        if state.instances.lock().unwrap().iter().any(|i| i.user_id == user_id) {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+fn update_presence(state: &AppState) {
+    let s = state.store.read(|d| d.settings.clone());
+    if !s.discord_rpc || s.discord_app_id.trim().is_empty() {
+        state.rpc.set(None);
+        return;
+    }
+    let list = state.instances.lock().unwrap().clone();
+    let main = state.main_id();
+    let Some(inst) = list
+        .iter()
+        .find(|i| Some(i.user_id) == main)
+        .or_else(|| list.first())
+    else {
+        state.rpc.set(None);
+        return;
+    };
+    let place_id = inst.target.place_id();
+    let job_id = match &inst.target {
+        Target::Server { job_id, .. } => Some(job_id.clone()),
+        _ if Some(inst.user_id) == main => state
+            .main_job
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(p, _)| Some(*p) == place_id)
+            .map(|(_, j)| j.clone()),
+        _ => None,
+    };
+    let state_line = if list.len() > 1 {
+        format!("{} accounts playing", list.len())
+    } else {
+        "Playing with Umbra".to_string()
+    };
+    state.rpc.set(Some(discord::Presence {
+        app_id: s.discord_app_id.trim().to_string(),
+        game: inst.place_name.clone().unwrap_or_else(|| "Roblox".into()),
+        state: state_line,
+        icon: inst.place_icon.clone(),
+        place_id,
+        job_id,
+        started_ms: inst.started_at as i64 * 1000,
+        join_button: s.discord_join_button,
+    }));
 }
 
 #[tauri::command]
@@ -711,6 +809,11 @@ async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target
             }
         } else if i > 0 {
             tokio::time::sleep(Duration::from_millis(delay.clamp(1000, 60_000))).await;
+        }
+        // Don't change Roblox's shared settings file until the main client
+        // has read it.
+        if i == 1 && main.is_some() && state.store.read(|d| d.settings.low_power_alts) {
+            wait_until_started(&state, order[0]).await;
         }
         let t = if i == 0 { &target } else { &alt_target };
         let r = launch_one(&app, &state, *id, t, auto_rejoin).await;
@@ -796,8 +899,36 @@ fn instance_set_rejoin(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
 fn start_watcher(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut sys = System::new();
+        let mut tick: u64 = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
+            tick += 1;
+            update_presence(&state);
+            // Every 30 s: refresh the main account's server for Discord.
+            if tick % 10 == 1 {
+                let main = state.main_id();
+                let playing = main.filter(|m| state.instances.lock().unwrap().iter().any(|i| i.user_id == *m));
+                let rpc_on = state.store.read(|d| d.settings.discord_rpc && d.settings.discord_join_button);
+                if let (Some(m), true) = (playing, rpc_on) {
+                    if let Ok(c) = state.cookie(m) {
+                        *state.main_job.lock().unwrap() = state.api.in_game(m, &c).await;
+                    }
+                }
+            }
+            // Every 60 s: trim memory of low-power clients.
+            if tick.is_multiple_of(20) {
+                let pids: Vec<u32> = state
+                    .instances
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i.low_power)
+                    .map(|i| i.pid)
+                    .collect();
+                for pid in pids {
+                    launch::trim_memory(pid);
+                }
+            }
             let alive = launch::roblox_pids(&mut sys);
             let dead: Vec<Instance> = {
                 let mut list = state.instances.lock().unwrap();
@@ -912,6 +1043,8 @@ pub fn run() {
                 rejoins: Mutex::new(HashMap::new()),
                 heads: Mutex::new(HashMap::new()),
                 multi_warning: Mutex::new(false),
+                rpc: discord::Rpc::start(),
+                main_job: Mutex::new(None),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {

@@ -67,7 +67,6 @@ export default function AvatarPage({ userId }: { userId?: number }) {
       <div className="flex wrap" style={{ marginBottom: 20 }}>
         {valid.map((a) => (
           <button key={a.user_id} className={"chip" + (a.user_id === uid ? " on" : "")}
-            style={a.user_id === uid ? { color: "var(--text)", borderColor: "#555" } : undefined}
             onClick={() => setUid(a.user_id)}>
             <Head src={a.headshot} size={16} />
             {accountName(a)}

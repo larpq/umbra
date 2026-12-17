@@ -24,6 +24,7 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 base64 = "0.22"
 dirs = "6"
+discord-rich-presence = "1.1"
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
@@ -34,6 +35,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_Security_Cryptography",
   "Win32_System_Threading",
   "Win32_System_Memory",
+  "Win32_System_ProcessStatus",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]

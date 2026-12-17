@@ -86,6 +86,17 @@ pub fn kill(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+mod win_imports {
+    pub use windows_sys::Win32::Foundation::CloseHandle;
+    pub use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    pub use windows_sys::Win32::System::Threading::{
+        OpenProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+    };
+}
+
+#[cfg(windows)]
 mod win {
     use super::*;
     use std::os::windows::process::CommandExt;
@@ -232,6 +243,53 @@ mod win {
         }
     }
 }
+
+#[cfg(windows)]
+mod power {
+    use super::win_imports::*;
+
+    /// Windows "efficiency mode" (EcoQoS), as in Task Manager.
+    pub fn efficiency_mode(pid: u32) {
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if h.is_null() {
+                return;
+            }
+            let state = PROCESS_POWER_THROTTLING_STATE {
+                Version: 1,
+                ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            };
+            SetProcessInformation(
+                h,
+                ProcessPowerThrottling,
+                &state as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+            CloseHandle(h);
+        }
+    }
+
+    /// Asks Windows to page out memory the client isn't actively using.
+    pub fn trim_memory(pid: u32) {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+            if h.is_null() {
+                return;
+            }
+            K32EmptyWorkingSet(h);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod power {
+    pub fn efficiency_mode(_pid: u32) {}
+    pub fn trim_memory(_pid: u32) {}
+}
+
+pub use power::{efficiency_mode, trim_memory};
 
 #[cfg(not(windows))]
 mod win {

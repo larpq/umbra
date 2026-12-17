@@ -101,6 +101,11 @@ export type Settings = {
   launch_delay_ms: number;
   auto_rejoin: boolean;
   follow_main: boolean;
+  low_power_alts: boolean;
+  alt_fps: number;
+  discord_rpc: boolean;
+  discord_app_id: string;
+  discord_join_button: boolean;
   priority: "below_normal" | "normal" | "above_normal" | "high";
   fps_cap: number | null;
   renderer: "auto" | "d3d11" | "vulkan" | "opengl";

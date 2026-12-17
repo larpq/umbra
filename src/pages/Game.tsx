@@ -6,7 +6,7 @@ import { Icon, Spinner, useApp } from "../ui";
 type Sort = "full" | "empty" | "ping";
 
 export default function Game({ placeId }: { placeId: number }) {
-  const { play, toast, launching, selected, go, accounts } = useApp();
+  const { play, toast, launching, selected, go, accounts, setAmbient } = useApp();
   const main = accounts.find((a) => a.is_main && a.valid);
   const [privates, setPrivates] = useState<PrivateServer[] | null>(null);
   const [g, setG] = useState<GameDetail | null>(null);
@@ -17,7 +17,13 @@ export default function Game({ placeId }: { placeId: number }) {
   const [sort, setSort] = useState<Sort>("full");
 
   useEffect(() => {
-    api.game(placeId).then(setG).catch((e) => toast(errText(e), "bad"));
+    api
+      .game(placeId)
+      .then((d) => {
+        setG(d);
+        setAmbient(d.banner ?? d.icon);
+      })
+      .catch((e) => toast(errText(e), "bad"));
     api.library().then((l) => setFav(l.favorites.some((f) => f.place_id === placeId)));
     loadServers(null);
     setPrivates(null);

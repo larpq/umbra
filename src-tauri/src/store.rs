@@ -47,6 +47,15 @@ pub struct Settings {
     /// When several accounts launch together, the main account joins first
     /// and the others join its server.
     pub follow_main: bool,
+    /// Accounts other than main run lighter: lower priority, Windows
+    /// efficiency mode, trimmed memory, and a low frame rate and quality.
+    pub low_power_alts: bool,
+    pub alt_fps: u32,
+
+    // Discord
+    pub discord_rpc: bool,
+    pub discord_app_id: String,
+    pub discord_join_button: bool,
     /// "below_normal" | "normal" | "above_normal" | "high"
     pub priority: String,
 
@@ -72,6 +81,11 @@ impl Default for Settings {
             launch_delay_ms: 4000,
             auto_rejoin: false,
             follow_main: true,
+            low_power_alts: false,
+            alt_fps: 30,
+            discord_rpc: false,
+            discord_app_id: String::new(),
+            discord_join_button: false,
             priority: "normal".into(),
             fps_cap: None,
             renderer: "auto".into(),
@@ -93,6 +107,9 @@ impl Default for Settings {
 pub struct Data {
     pub accounts: Vec<Account>,
     pub main_account: Option<u64>,
+    /// Roblox's own frame rate cap and quality from before low-power alts
+    /// changed them, restored before the main account launches.
+    pub basic_restore: Option<(Option<i64>, Option<i64>)>,
     pub favorites: Vec<GameRef>,
     pub recents: Vec<GameRef>,
     pub settings: Settings,

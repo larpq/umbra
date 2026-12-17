@@ -128,20 +128,46 @@ pub fn apply_flags(s: &Settings) -> Result<usize> {
     Ok(dirs.len())
 }
 
-/// Sets Roblox's own frame rate cap. Roblox rewrites this file when it
-/// closes, so this is only applied while no client is running.
-pub fn apply_fps_cap(cap: u32) -> Result<bool> {
-    let Some(root) = roblox_root() else { return Ok(false) };
-    let file = root.join("GlobalBasicSettings_13.xml");
-    let Ok(xml) = fs::read_to_string(&file) else { return Ok(false) };
-    let re = regex::Regex::new(r#"<int name="FramerateCap">-?\d+</int>"#)?;
-    if !re.is_match(&xml) {
-        return Ok(false);
+fn basic_file() -> Option<PathBuf> {
+    roblox_root().map(|r| r.join("GlobalBasicSettings_13.xml"))
+}
+
+/// Current (frame rate cap, saved quality level) from Roblox's settings file.
+pub fn read_basic() -> (Option<i64>, Option<i64>) {
+    let Some(xml) = basic_file().and_then(|f| fs::read_to_string(f).ok()) else {
+        return (None, None);
+    };
+    let grab = |pat: &str| {
+        regex::Regex::new(pat)
+            .ok()
+            .and_then(|re| re.captures(&xml).and_then(|c| c[1].parse::<i64>().ok()))
+    };
+    (
+        grab(r#"<int name="FramerateCap">(-?\d+)</int>"#),
+        grab(r#"<token name="SavedQualityLevel">(\d+)</token>"#),
+    )
+}
+
+/// Writes the frame rate cap and/or quality level. Values that aren't in the
+/// file already are left alone.
+pub fn write_basic(fps: Option<i64>, quality: Option<i64>) -> Result<()> {
+    let Some(file) = basic_file() else { return Ok(()) };
+    let Ok(mut xml) = fs::read_to_string(&file) else { return Ok(()) };
+    let orig = xml.clone();
+    if let Some(f) = fps {
+        let re = regex::Regex::new(r#"<int name="FramerateCap">-?\d+</int>"#)?;
+        xml = re
+            .replace(&xml, format!(r#"<int name="FramerateCap">{f}</int>"#).as_str())
+            .into_owned();
     }
-    let cap = cap.clamp(30, 240);
-    let next = re.replace(&xml, format!(r#"<int name="FramerateCap">{cap}</int>"#).as_str());
-    if next != xml {
-        fs::write(&file, next.as_bytes())?;
+    if let Some(q) = quality {
+        let re = regex::Regex::new(r#"<token name="SavedQualityLevel">\d+</token>"#)?;
+        xml = re
+            .replace(&xml, format!(r#"<token name="SavedQualityLevel">{q}</token>"#).as_str())
+            .into_owned();
     }
-    Ok(true)
+    if xml != orig {
+        fs::write(&file, xml)?;
+    }
+    Ok(())
 }

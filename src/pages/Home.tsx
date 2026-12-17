@@ -5,7 +5,7 @@ import { Avatar, Icon, Spinner, useApp } from "../ui";
 import { GameTile } from "./shared";
 
 export default function Home() {
-  const { accounts, go, play, toast, launching, selected } = useApp();
+  const { accounts, go, play, toast, launching, selected, setAmbient } = useApp();
   const [lib, setLib] = useState<{ favorites: GameRef[]; recents: GameRef[] } | null>(null);
   const [feed, setFeed] = useState<{ personal: Sort[]; popular: Sort[] } | null>(null);
   const [feature, setFeature] = useState<GameDetail | null>(null);
@@ -36,6 +36,10 @@ export default function Home() {
   useEffect(() => {
     if (top) api.game(top.place_id).then(setFeature).catch(() => {});
   }, [top?.place_id]);
+
+  useEffect(() => {
+    setAmbient(feature?.banner ?? null);
+  }, [feature?.banner, setAmbient]);
 
   const quickJoin = async () => {
     if (!link.trim()) return;

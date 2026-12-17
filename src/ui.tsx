@@ -71,6 +71,8 @@ export type Ctx = {
   toast: (msg: string, kind?: "good" | "bad" | "info") => void;
   play: (target: Target, userIds?: number[]) => Promise<void>;
   launching: boolean;
+  /** Blurred backdrop behind the glass, usually a game's banner. */
+  setAmbient: (url: string | null) => void;
 };
 
 export const AppCtx = createContext<Ctx>(null as unknown as Ctx);
