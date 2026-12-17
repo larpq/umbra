@@ -51,6 +51,10 @@ pub struct AppState {
     rejoins: Mutex<HashMap<u64, Vec<u64>>>,
     heads: Mutex<HashMap<u64, String>>,
     multi_warning: Mutex<bool>,
+    /// Roblox's settings file is held read-only with frame rate values for
+    /// the next launch; released once every client has closed.
+    /// When it was last locked, if it is.
+    basic_locked: Mutex<Option<u64>>,
     rpc: discord::Rpc,
     /// Server the main account is in, for the Discord join button.
     main_job: Mutex<Option<(u64, String)>>,
@@ -684,9 +688,8 @@ async fn track_new_client(
             None => (None, None),
         };
 
-        let muted = state.store.read(|d| {
-            d.settings.mute_alts && d.main_account.is_some() && d.main_account != Some(user_id)
-        });
+        let main = state.main_id();
+        let muted = main.is_some() && main != Some(user_id) && state.store.read(|d| d.settings.mute_alts);
         state.instances.lock().unwrap().push(Instance {
             pid,
             user_id,
@@ -710,31 +713,55 @@ async fn track_new_client(
 /// Roblox reads its frame rate cap and quality level from one shared file
 /// when a client starts. Alts get low values; the main account gets the
 /// user's own values back.
+/// Puts the right frame rate and quality in Roblox's settings file for the
+/// next client to read. With low-power alts on, the file is then made
+/// read-only so no running client can save over it.
 fn apply_basic_for(state: &AppState, low_power: bool, alt_fps: u32, fps_cap: Option<u32>) {
+    let (lp_on, main_fps) = state.store.read(|d| (d.settings.low_power_alts, d.settings.main_fps));
+    rbxsettings::set_readonly(false);
+    // The user's own quality, saved before alts ever changed it.
+    if state.store.read(|d| d.basic_restore).is_none() {
+        let current = rbxsettings::read_basic();
+        let _ = state.store.write(|d| d.basic_restore = Some(current));
+    }
+    let (_, quality) = state.store.read(|d| d.basic_restore).unwrap_or((None, None));
     if low_power {
-        let saved = state.store.read(|d| d.basic_restore);
-        if saved.is_none() {
-            let current = rbxsettings::read_basic();
-            let _ = state.store.write(|d| d.basic_restore = Some(current));
-        }
         let _ = rbxsettings::write_basic(Some(alt_fps.clamp(5, 240) as i64), Some(1));
     } else {
-        let saved = state.store.read(|d| d.basic_restore);
-        let (fps, quality) = saved.unwrap_or((None, None));
-        let fps = fps_cap.map(|c| c.clamp(30, 240) as i64).or(fps);
-        let _ = rbxsettings::write_basic(fps, quality);
-        if saved.is_some() {
-            let _ = state.store.write(|d| d.basic_restore = None);
-        }
+        let fps = if lp_on { Some(main_fps.clamp(5, 240)) } else { fps_cap.map(|c| c.clamp(30, 240)) };
+        let _ = rbxsettings::write_basic(fps.map(|f| f as i64), quality.filter(|q| *q > 1));
+    }
+    if lp_on {
+        rbxsettings::set_readonly(true);
+        *state.basic_locked.lock().unwrap() = Some(now());
     }
 }
 
-/// Waits until a client for this account is open and has had a few seconds
-/// to read Roblox's settings file.
-async fn wait_until_started(state: &AppState, user_id: u64) {
-    for _ in 0..60 {
-        if state.instances.lock().unwrap().iter().any(|i| i.user_id == user_id) {
-            tokio::time::sleep(Duration::from_secs(4)).await;
+/// Once no Roblox client is open, gives Roblox its settings file back with
+/// the main account's values, so a normal Roblox launch isn't stuck at the
+/// alt frame rate.
+fn release_basic(state: &AppState) {
+    let mut locked = state.basic_locked.lock().unwrap();
+    // Leave it during a launch: the client may not have started yet.
+    match *locked {
+        Some(at) if now().saturating_sub(at) > 180 => {}
+        _ => return,
+    }
+    *locked = None;
+    let main_fps = state.store.read(|d| d.settings.main_fps);
+    let (_, quality) = state.store.read(|d| d.basic_restore).unwrap_or((None, None));
+    rbxsettings::set_readonly(false);
+    let _ = rbxsettings::write_basic(Some(main_fps.clamp(5, 240) as i64), quality.filter(|q| *q > 1));
+}
+
+/// Waits until a new Roblox client (one not in `before`) has opened its
+/// window, then a few seconds more so it has read the settings file.
+async fn wait_until_started(before: &HashSet<u32>) {
+    let mut sys = System::new();
+    for _ in 0..180 {
+        let fresh: Vec<u32> = launch::roblox_pids(&mut sys).into_iter().filter(|p| !before.contains(p)).collect();
+        if fresh.iter().any(|p| launch::has_window(*p)) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
             return;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -817,6 +844,7 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
         && !matches!(target, Target::Server { .. });
 
     let total = order.len();
+    let before_main = launch::roblox_pids(&mut System::new());
     let mut results = Vec::new();
     let mut alt_target = target.clone();
     for (i, id) in order.iter().enumerate() {
@@ -837,7 +865,7 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
         // Don't change Roblox's shared settings file until the main client
         // has read it.
         if i == 1 && main.is_some() && state.store.read(|d| d.settings.low_power_alts) {
-            wait_until_started(&state, order[0]).await;
+            wait_until_started(&before_main).await;
         }
         let t = if i == 0 { &target } else { &alt_target };
         let r = launch_one(&app, &state, *id, t, auto_rejoin).await;
@@ -1193,10 +1221,8 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         Ok(g) => (Some(g.name), g.icon),
         Err(_) => (None, None),
     };
-    let (low_power, muted) = state.store.read(|d| {
-        let alt = d.main_account.is_some() && d.main_account != Some(user_id);
-        (d.settings.low_power_alts && alt, d.settings.mute_alts && alt)
-    });
+    let alt = main.is_some() && main != Some(user_id);
+    let (low_power, muted) = state.store.read(|d| (d.settings.low_power_alts && alt, d.settings.mute_alts && alt));
     state.claimed.lock().unwrap().insert(pid);
     state.instances.lock().unwrap().push(Instance {
         pid,
@@ -1434,6 +1460,9 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
                 dead
             };
             state.claimed.lock().unwrap().retain(|p| alive.contains(p));
+            if alive.is_empty() {
+                release_basic(&state);
+            }
             if dead.is_empty() {
                 continue;
             }
@@ -1606,6 +1635,7 @@ pub fn run() {
                 rejoins: Mutex::new(HashMap::new()),
                 heads: Mutex::new(HashMap::new()),
                 multi_warning: Mutex::new(false),
+                basic_locked: Mutex::new(None),
                 rpc: discord::Rpc::start(),
                 main_job: Mutex::new(None),
                 client_windows: Mutex::new(HashMap::new()),

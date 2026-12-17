@@ -162,6 +162,13 @@ export default function SettingsPage() {
           <Toggle on={s.low_power_alts} onChange={(v) => update({ low_power_alts: v })} />
         </Row>
         {s.low_power_alts && (
+          <Row label="Main frame rate" help="Your main launches first with this frame rate. Umbra then locks Roblox's settings file (read-only) with the alt frame rate while alts launch, and unlocks it once every client is closed. While it's locked, Roblox can't save settings you change in-game.">
+            <select className="input" value={s.main_fps} onChange={(e) => update({ main_fps: Number(e.target.value) })}>
+              {[30, 60, 75, 120, 144, 165, 240].map((f) => <option key={f} value={f}>{f} FPS</option>)}
+            </select>
+          </Row>
+        )}
+        {s.low_power_alts && (
           <Row label="Alt frame rate" help="Frame rate cap for alt accounts.">
             <select className="input" value={s.alt_fps} onChange={(e) => update({ alt_fps: Number(e.target.value) })}>
               {[5, 10, 15, 20, 30, 45, 60].map((f) => <option key={f} value={f}>{f} FPS</option>)}

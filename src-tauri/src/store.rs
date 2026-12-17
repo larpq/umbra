@@ -51,6 +51,8 @@ pub struct Settings {
     /// efficiency mode, trimmed memory, and a low frame rate and quality.
     pub low_power_alts: bool,
     pub alt_fps: u32,
+    /// Frame rate the main account launches with when low-power alts is on.
+    pub main_fps: u32,
     /// Alts start muted (per-client, through Windows' volume mixer).
     pub mute_alts: bool,
     /// Moves the group to a busier server when the main's server drops
@@ -107,6 +109,7 @@ impl Default for Settings {
             follow_main: true,
             low_power_alts: false,
             alt_fps: 30,
+            main_fps: 60,
             mute_alts: false,
             auto_hop: false,
             auto_hop_min_players: 6,

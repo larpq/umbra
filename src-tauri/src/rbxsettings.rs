@@ -148,6 +148,20 @@ pub fn read_basic() -> (Option<i64>, Option<i64>) {
     )
 }
 
+/// Makes Roblox's settings file read-only (or writable again), so a client
+/// can't save its own frame rate over the one Umbra set for the next launch.
+pub fn set_readonly(on: bool) {
+    let Some(file) = basic_file() else { return };
+    if let Ok(meta) = fs::metadata(&file) {
+        let mut perms = meta.permissions();
+        if perms.readonly() != on {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(on);
+            let _ = fs::set_permissions(&file, perms);
+        }
+    }
+}
+
 /// Writes the frame rate cap and/or quality level. Values that aren't in the
 /// file already are left alone.
 pub fn write_basic(fps: Option<i64>, quality: Option<i64>) -> Result<()> {

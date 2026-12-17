@@ -106,6 +106,7 @@ export type Settings = {
   follow_main: boolean;
   low_power_alts: boolean;
   alt_fps: number;
+  main_fps: number;
   mute_alts: boolean;
   auto_hop: boolean;
   auto_hop_min_players: number;
