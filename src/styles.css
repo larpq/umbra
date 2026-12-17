@@ -289,3 +289,6 @@ select.input option { background: #111; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 18px; }
+.toolbar-label { color: var(--dim); font-size: 12px; margin-right: 6px; }

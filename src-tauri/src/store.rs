@@ -61,6 +61,9 @@ pub struct Settings {
     // Reminders, tray and appearance
     pub idle_reminder: bool,
     pub idle_minutes: u32,
+    /// Runs the anti-AFK cycle on every client on a timer.
+    pub anti_afk_auto: bool,
+    pub anti_afk_minutes: u32,
     pub close_to_tray: bool,
     /// Check GitHub Releases for a new version on startup.
     pub auto_update: bool,
@@ -109,6 +112,8 @@ impl Default for Settings {
             auto_hop_min_players: 6,
             idle_reminder: true,
             idle_minutes: 15,
+            anti_afk_auto: false,
+            anti_afk_minutes: 10,
             close_to_tray: false,
             auto_update: true,
             accent: "mono".into(),

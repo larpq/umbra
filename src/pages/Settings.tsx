@@ -123,6 +123,16 @@ export default function SettingsPage() {
             <Toggle on={s.auto_update} onChange={(v) => update({ auto_update: v })} />
           </div>
         </Row>
+        <Row label="Timed anti-AFK" help="Every few minutes, focuses each Roblox client and taps Escape twice so Roblox doesn't disconnect it, then trims memory. You get a 30-second heads-up, and focus returns to what you were using. Run it any time from the Running page.">
+          <Toggle on={s.anti_afk_auto} onChange={(v) => update({ anti_afk_auto: v })} />
+        </Row>
+        {s.anti_afk_auto && (
+          <Row label="Anti-AFK every" help="Roblox disconnects idle players after 20 minutes.">
+            <select className="input" value={s.anti_afk_minutes} onChange={(e) => update({ anti_afk_minutes: Number(e.target.value) })}>
+              {[5, 8, 10, 12, 15, 18].map((n) => <option key={n} value={n}>{n} minutes</option>)}
+            </select>
+          </Row>
+        )}
         <Row label="Idle reminder" help="A Windows notification when a client hasn't had your input for a while. Roblox disconnects idle players after 20 minutes.">
           <Toggle on={s.idle_reminder} onChange={(v) => update({ idle_reminder: v })} />
         </Row>

@@ -34,12 +34,15 @@ export default function Running({ instances }: { instances: Instance[] }) {
     }
   };
 
-  const tile = async (mainFocus: boolean) => {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = async (key: string, fn: () => Promise<number>, msg: (n: number) => string) => {
+    setBusy(key);
     try {
-      const n = await api.tile(mainFocus);
-      toast(`Arranged ${n} window${n > 1 ? "s" : ""}`, "good");
+      toast(msg(await fn()), "good");
     } catch (e) {
       toast(errText(e), "bad");
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -53,22 +56,32 @@ export default function Running({ instances }: { instances: Instance[] }) {
           <div className="sub">{instances.length ? `${instances.length} Roblox client${instances.length > 1 ? "s" : ""} open` : "No clients open"}</div>
         </div>
         {instances.length > 0 && (
-          <div className="flex" style={{ gap: 8 }}>
-            {instances.length > 1 && (
-              <>
-                <button className="btn" onClick={() => tile(false)} title="Arrange every client in an even grid">
-                  <Icon name="grid" /> Tile
-                </button>
-                <button className="btn" onClick={() => tile(true)} title="Main account large on the left, alts stacked on the right">
-                  <Icon name="focusGrid" /> Main focus
-                </button>
-              </>
-            )}
-            <button className="btn danger" onClick={() => api.killAll()}>
-              <Icon name="x" /> Close all
-            </button>
-          </div>
+          <button className="btn danger" onClick={() => api.killAll()}>
+            <Icon name="x" /> Close all
+          </button>
         )}
+      </div>
+
+      <div className="panel toolbar">
+        <span className="toolbar-label">All Roblox windows</span>
+        <button className="btn sm" onClick={() => run("afk", api.antiAfkNow, (n) => `Anti-AFK done for ${n} client${n > 1 ? "s" : ""}`)} disabled={busy === "afk"} title="Focuses each client and taps Escape twice so Roblox sees activity, then trims memory">
+          <Icon name="wake" /> {busy === "afk" ? "Running…" : "Anti-AFK now"}
+        </button>
+        <button className="btn sm" onClick={() => run("trim", api.trimClients, (mb) => (mb > 0 ? `Freed ${mb} MB` : "Memory trimmed"))} title="Hands back memory each client isn't using right now">
+          <Icon name="ram" /> Trim RAM
+        </button>
+        <button className="btn sm" onClick={() => run("min", () => api.showClients(true), (n) => `Minimized ${n}`)}>
+          <Icon name="minimize" /> Minimize all
+        </button>
+        <button className="btn sm" onClick={() => run("front", () => api.showClients(false), (n) => `Restored ${n}`)}>
+          <Icon name="front" /> Bring to front
+        </button>
+        <button className="btn sm" onClick={() => run("tile", () => api.tile(false), (n) => `Arranged ${n}`)} title="Even grid on the screen under your mouse">
+          <Icon name="grid" /> Tile
+        </button>
+        <button className="btn sm" onClick={() => run("focus", () => api.tile(true), (n) => `Arranged ${n}`)} title="Main large on the left, alts stacked on the right">
+          <Icon name="focusGrid" /> Main focus
+        </button>
       </div>
 
       {instances.length === 0 ? (

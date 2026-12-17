@@ -54,6 +54,9 @@ pub struct AppState {
     rpc: discord::Rpc,
     /// Server the main account is in, for the Discord join button.
     main_job: Mutex<Option<(u64, String)>>,
+    /// Windows each Roblox client owns, remembered so its tray icon can be
+    /// removed after the client exits.
+    client_windows: Mutex<HashMap<u32, Vec<isize>>>,
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -625,7 +628,8 @@ async fn track_new_client(
     low_power: bool,
 ) {
     let mut sys = System::new();
-    for _ in 0..120 {
+    // Up to 3 minutes: a bootstrapper may update Roblox before starting it.
+    for _ in 0..360 {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let now_pids = launch::roblox_pids(&mut sys);
         let pid = {
@@ -958,11 +962,10 @@ async fn hop_group(app: &AppHandle, state: &Arc<AppState>, pids: Vec<u32>) -> Re
 
     // Close the clients without triggering auto-rejoin, then relaunch.
     state.instances.lock().unwrap().retain(|i| !pids.contains(&i.pid));
-    for i in &group {
-        launch::kill(i.pid);
-    }
+    let gp: Vec<u32> = group.iter().map(|i| i.pid).collect();
+    let _ = tauri::async_runtime::spawn_blocking(move || close_clients(&gp)).await;
     state.emit_instances(app);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let users: Vec<u64> = group.iter().map(|i| i.user_id).collect();
     run_launch(app, state, users, Target::Server { place_id: place, job_id: job }).await
 }
@@ -975,19 +978,44 @@ fn instances_list(state: S<'_>) -> Vec<Instance> {
 #[tauri::command]
 fn instance_kill(app: AppHandle, state: S<'_>, pid: u32) -> bool {
     state.instances.lock().unwrap().retain(|i| i.pid != pid);
-    let ok = launch::kill(pid);
+    std::thread::spawn(move || close_clients(&[pid]));
     state.emit_instances(&app);
-    ok
+    true
+}
+
+/// Closes clients the way clicking X does, so each removes its own tray
+/// icon, and force-closes any still open after 4 seconds.
+fn close_clients(pids: &[u32]) {
+    for pid in pids {
+        winextra::close_gracefully(*pid);
+    }
+    let mut sys = System::new();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(200));
+        let alive = launch::roblox_pids(&mut sys);
+        if !pids.iter().any(|p| alive.contains(p)) {
+            return;
+        }
+    }
+    let alive = launch::roblox_pids(&mut sys);
+    for pid in pids.iter().filter(|p| alive.contains(p)) {
+        launch::kill(*pid);
+    }
+}
+
+fn close_all_clients(app: &AppHandle, state: &AppState) {
+    let mut pids: Vec<u32> = state.instances.lock().unwrap().drain(..).map(|i| i.pid).collect();
+    let mut sys = System::new();
+    pids.extend(launch::roblox_pids(&mut sys));
+    pids.sort();
+    pids.dedup();
+    std::thread::spawn(move || close_clients(&pids));
+    state.emit_instances(app);
 }
 
 #[tauri::command]
 fn instances_kill_all(app: AppHandle, state: S<'_>) {
-    let pids: Vec<u32> = state.instances.lock().unwrap().drain(..).map(|i| i.pid).collect();
-    let mut sys = System::new();
-    for pid in pids.into_iter().chain(launch::roblox_pids(&mut sys)) {
-        launch::kill(pid);
-    }
-    state.emit_instances(&app);
+    close_all_clients(&app, &state);
 }
 
 #[tauri::command]
@@ -1007,28 +1035,184 @@ fn instance_set_muted(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
     state.emit_instances(&app);
 }
 
-/// Arranges every running client on the screen: an even grid, or the main
-/// account large on the left with the others stacked beside it.
-#[tauri::command]
-fn tile_windows(state: S<'_>, main_focus: bool) -> Res<usize> {
+/// Every open Roblox client, Umbra's or not: main first, then the rest in
+/// launch order, then clients Umbra didn't start.
+fn all_client_pids(state: &AppState) -> Vec<u32> {
     let main = state.main_id();
-    let mut list: Vec<(bool, u64, u32)> = state
+    let mut tracked: Vec<(bool, u64, u32)> = state
         .instances
         .lock()
         .unwrap()
         .iter()
         .map(|i| (Some(i.user_id) != main, i.started_at, i.pid))
         .collect();
-    list.sort();
-    let pids: Vec<u32> = list.into_iter().map(|(_, _, p)| p).collect();
+    tracked.sort();
+    let mut pids: Vec<u32> = tracked.into_iter().map(|(_, _, p)| p).collect();
+    let mut sys = System::new();
+    let mut others: Vec<u32> = launch::roblox_pids(&mut sys).into_iter().filter(|p| !pids.contains(p)).collect();
+    others.sort();
+    pids.extend(others);
+    pids
+}
+
+/// Arranges every running client on the screen under the mouse: an even
+/// grid, or the main account large on the left with the others stacked beside it.
+#[tauri::command]
+fn tile_windows(state: S<'_>, main_focus: bool) -> Res<usize> {
+    let pids = all_client_pids(&state);
     if pids.is_empty() {
-        return Err("No clients are running".into());
+        return Err("No Roblox clients are open".into());
     }
-    let n = winextra::tile(&pids, main_focus && main.is_some());
+    let n = winextra::tile(&pids, main_focus);
     if n == 0 {
         return Err("Couldn't find any Roblox windows to arrange".into());
     }
     Ok(n)
+}
+
+/// Minimizes every Roblox window, or restores them all and brings them to the front.
+#[tauri::command]
+fn clients_show(state: S<'_>, minimize: bool) -> Res<usize> {
+    let pids = all_client_pids(&state);
+    match winextra::show_all(&pids, minimize) {
+        0 => Err("No Roblox windows are open".into()),
+        n => Ok(n),
+    }
+}
+
+/// Frees the memory Windows lets each client give back (it refills as needed).
+/// Returns how many MB were released.
+#[tauri::command]
+fn clients_trim(state: S<'_>) -> Res<u64> {
+    let pids = all_client_pids(&state);
+    if pids.is_empty() {
+        return Err("No Roblox clients are open".into());
+    }
+    Ok(trim_pids(&pids))
+}
+
+fn trim_pids(pids: &[u32]) -> u64 {
+    let mut sys = System::new();
+    let ids: Vec<sysinfo::Pid> = pids.iter().map(|p| sysinfo::Pid::from_u32(*p)).collect();
+    let mem = |sys: &mut System| -> u64 {
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&ids), true);
+        ids.iter().filter_map(|p| sys.process(*p)).map(|p| p.memory()).sum()
+    };
+    let before = mem(&mut sys);
+    for pid in pids {
+        launch::trim_memory(*pid);
+    }
+    let after = mem(&mut sys);
+    before.saturating_sub(after) / (1024 * 1024)
+}
+
+/// Runs the anti-AFK cycle on every client, then trims their memory.
+async fn run_anti_afk(state: &Arc<AppState>, fast: bool) -> usize {
+    let pids = all_client_pids(state);
+    if pids.is_empty() {
+        return 0;
+    }
+    let p2 = pids.clone();
+    let n = tauri::async_runtime::spawn_blocking(move || winextra::anti_afk(&p2, fast))
+        .await
+        .unwrap_or(0);
+    trim_pids(&pids);
+    let t = now();
+    for i in state.instances.lock().unwrap().iter_mut() {
+        i.last_active = t;
+        i.idle_notified = false;
+    }
+    n
+}
+
+#[tauri::command]
+async fn anti_afk_now(app: AppHandle, state: S<'_>) -> Res<usize> {
+    let state: Arc<AppState> = state.inner().clone();
+    let n = run_anti_afk(&state, true).await;
+    state.emit_instances(&app);
+    if n == 0 {
+        return Err("No Roblox windows are open".into());
+    }
+    Ok(n)
+}
+
+/// Finds Roblox clients Umbra isn't tracking (started elsewhere, or lost
+/// track of) and, when presence makes it clear, matches one to the account
+/// playing in it. The main account is matched first.
+async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
+    let mut sys = System::new();
+    let alive = launch::roblox_pids(&mut sys);
+    let (tracked_users, untracked): (HashSet<u64>, Vec<u32>) = {
+        let list = state.instances.lock().unwrap();
+        let claimed = state.claimed.lock().unwrap();
+        let users = list.iter().map(|i| i.user_id).collect();
+        let t = now();
+        let un = alive
+            .iter()
+            .filter(|p| !list.iter().any(|i| i.pid == **p) && !claimed.contains(p))
+            // Leave clients that a launch may still be waiting for.
+            .filter(|p| {
+                sys.process(sysinfo::Pid::from_u32(**p))
+                    .is_some_and(|pr| t.saturating_sub(pr.start_time()) > 200)
+            })
+            .copied()
+            .collect();
+        (users, un)
+    };
+    if untracked.is_empty() {
+        return;
+    }
+    let main = state.main_id();
+    let mut accounts: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
+    accounts.retain(|u| !tracked_users.contains(u));
+    accounts.sort_by_key(|u| Some(*u) != main);
+    let mut playing = Vec::new();
+    for u in accounts {
+        if let Ok(c) = state.cookie(u) {
+            if let Some((place, job)) = state.api.in_game(u, &c).await {
+                playing.push((u, place, job));
+            }
+        }
+    }
+    // Only match when it's unambiguous: one unknown client and one account
+    // playing, or the main account with exactly one unknown client.
+    let pick = match (untracked.len(), playing.len()) {
+        (1, 1) => Some((untracked[0], playing.remove(0))),
+        (1, _) if playing.first().is_some_and(|p| Some(p.0) == main) => Some((untracked[0], playing.remove(0))),
+        _ => None,
+    };
+    let Some((pid, (user_id, place, job))) = pick else { return };
+    let username = state.store.read(|d| {
+        d.accounts
+            .iter()
+            .find(|a| a.user_id == user_id)
+            .map(|a| a.alias.clone().unwrap_or_else(|| a.username.clone()))
+            .unwrap_or_default()
+    });
+    let (place_name, place_icon) = match state.api.game_detail(place).await {
+        Ok(g) => (Some(g.name), g.icon),
+        Err(_) => (None, None),
+    };
+    let (low_power, muted) = state.store.read(|d| {
+        let alt = d.main_account.is_some() && d.main_account != Some(user_id);
+        (d.settings.low_power_alts && alt, d.settings.mute_alts && alt)
+    });
+    state.claimed.lock().unwrap().insert(pid);
+    state.instances.lock().unwrap().push(Instance {
+        pid,
+        user_id,
+        username,
+        target: Target::Server { place_id: place, job_id: job },
+        place_name,
+        place_icon,
+        started_at: now(),
+        auto_rejoin: false,
+        low_power,
+        muted,
+        last_active: now(),
+        idle_notified: false,
+    });
+    state.emit_instances(app);
 }
 
 /// Keeps each client's mute in line with its setting. Runs repeatedly because
@@ -1129,6 +1313,8 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut sys = System::new();
         let mut tick: u64 = 0;
+        let mut afk_due: Option<u64> = None;
+        let mut afk_warned = false;
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
             tick += 1;
@@ -1137,6 +1323,31 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
             if tick.is_multiple_of(2) {
                 let st = state.clone();
                 let _ = tauri::async_runtime::spawn_blocking(move || apply_mutes(&st)).await;
+            }
+            // Every 30 s: pick up clients Umbra isn't tracking.
+            if tick % 10 == 5 {
+                let (a, st) = (app.clone(), state.clone());
+                tauri::async_runtime::spawn(async move { adopt_untracked(&a, &st).await });
+            }
+            // Timed anti-AFK cycle, with a 30 s heads-up.
+            let (afk_on, afk_min) = state.store.read(|d| (d.settings.anti_afk_auto, d.settings.anti_afk_minutes));
+            let has_clients = !state.instances.lock().unwrap().is_empty();
+            if !afk_on || !has_clients {
+                afk_due = None;
+            } else {
+                let t = now();
+                let due = *afk_due.get_or_insert(t + afk_min.max(1) as u64 * 60);
+                if !afk_warned && t + 30 >= due {
+                    afk_warned = true;
+                    let _ = app.emit("toast", "Anti-AFK cycle in 30 seconds");
+                }
+                if t >= due {
+                    afk_due = Some(t + afk_min.max(1) as u64 * 60);
+                    afk_warned = false;
+                    let n = run_anti_afk(&state, false).await;
+                    let _ = app.emit("toast", format!("Anti-AFK done for {n} client(s)"));
+                    state.emit_instances(&app);
+                }
             }
             // Every 90 s: auto-hop off an emptying server.
             if tick.is_multiple_of(30) {
@@ -1169,8 +1380,54 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
                 }
             }
             let alive = launch::roblox_pids(&mut sys);
+            // Remember each client's windows; clear tray icons of exited ones.
+            {
+                let alive2 = alive.clone();
+                let st = state.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let gone: Vec<isize> = {
+                        let mut map = st.client_windows.lock().unwrap();
+                        for pid in &alive2 {
+                            let wins = winextra::windows_of(*pid);
+                            let known = map.entry(*pid).or_default();
+                            for w in wins {
+                                if !known.contains(&w) {
+                                    known.push(w);
+                                }
+                            }
+                        }
+                        let dead: Vec<u32> = map.keys().filter(|p| !alive2.contains(p)).copied().collect();
+                        dead.iter().filter_map(|p| map.remove(p)).flatten().collect()
+                    };
+                    if !gone.is_empty() {
+                        winextra::forget_tray(&gone);
+                    }
+                })
+                .await;
+            }
             let dead: Vec<Instance> = {
                 let mut list = state.instances.lock().unwrap();
+                let mut claimed = state.claimed.lock().unwrap();
+                // A bootstrapper sometimes restarts the client right after
+                // launch: a young client that vanished while a new untracked
+                // one appeared is the same client with a new process id.
+                let t = now();
+                for i in list.iter_mut().filter(|i| !alive.contains(&i.pid) && t.saturating_sub(i.started_at) < 180) {
+                    let next = alive
+                        .iter()
+                        .filter(|p| !claimed.contains(p))
+                        .filter_map(|p| {
+                            sys.process(sysinfo::Pid::from_u32(*p))
+                                .filter(|pr| pr.start_time() >= i.started_at)
+                                .map(|pr| (pr.start_time(), *p))
+                        })
+                        .min();
+                    if let Some((_, p)) = next {
+                        claimed.insert(p);
+                        i.pid = p;
+                    }
+                }
+                drop(claimed);
                 let (dead, live): (Vec<_>, Vec<_>) =
                     list.drain(..).partition(|i| !alive.contains(&i.pid));
                 *list = live;
@@ -1294,12 +1551,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => show_main(app),
             "close_all" => {
                 if let Some(state) = app.try_state::<Arc<AppState>>() {
-                    let pids: Vec<u32> = state.instances.lock().unwrap().drain(..).map(|i| i.pid).collect();
-                    let mut sys = System::new();
-                    for pid in pids.into_iter().chain(launch::roblox_pids(&mut sys)) {
-                        launch::kill(pid);
-                    }
-                    state.emit_instances(app);
+                    close_all_clients(app, &state);
                 }
             }
             "quit" => app.exit(0),
@@ -1356,6 +1608,7 @@ pub fn run() {
                 multi_warning: Mutex::new(false),
                 rpc: discord::Rpc::start(),
                 main_job: Mutex::new(None),
+                client_windows: Mutex::new(HashMap::new()),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {
@@ -1400,6 +1653,9 @@ pub fn run() {
             instance_set_rejoin,
             instance_set_muted,
             tile_windows,
+            clients_show,
+            clients_trim,
+            anti_afk_now,
             instance_focus,
             server_hop,
             settings_get,

@@ -111,6 +111,8 @@ export type Settings = {
   auto_hop_min_players: number;
   idle_reminder: boolean;
   idle_minutes: number;
+  anti_afk_auto: boolean;
+  anti_afk_minutes: number;
   close_to_tray: boolean;
   auto_update: boolean;
   accent: "mono" | "ice" | "violet" | "rose" | "mint" | "amber";
@@ -175,6 +177,9 @@ export const api = {
   setRejoin: (pid: number, on: boolean) => invoke<void>("instance_set_rejoin", { pid, on }),
   setMuted: (pid: number, on: boolean) => invoke<void>("instance_set_muted", { pid, on }),
   tile: (mainFocus: boolean) => invoke<number>("tile_windows", { mainFocus }),
+  showClients: (minimize: boolean) => invoke<number>("clients_show", { minimize }),
+  trimClients: () => invoke<number>("clients_trim"),
+  antiAfkNow: () => invoke<number>("anti_afk_now"),
   settings: () => invoke<Settings>("settings_get"),
   saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),
   status: () => invoke<{ multi_instance_active: boolean; roblox_running: number }>("status"),
