@@ -1,4 +1,5 @@
 mod discord;
+mod rbxlogs;
 mod winextra;
 mod launch;
 mod login;
@@ -68,6 +69,10 @@ pub struct AppState {
     client_windows: Mutex<HashMap<u32, Vec<isize>>>,
     /// Latest Roblox presence of every account.
     presence: Mutex<HashMap<u64, roblox::Presence>>,
+    /// What each client's own log says (joined, in server, left).
+    logs: Mutex<rbxlogs::Logs>,
+    /// Tracker id of each recent launch -> (account, when).
+    launch_ids: Mutex<HashMap<u64, (u64, u64)>>,
 }
 
 type S<'a> = State<'a, Arc<AppState>>;
@@ -605,7 +610,14 @@ async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target
 
     let mut sys = System::new();
     let before = launch::roblox_pids(&mut sys);
-    launch::spawn(&launch::launch_uri(&ticket, target)).map_err(e)?;
+    let btid = launch::new_tracker_id();
+    {
+        let mut ids = state.launch_ids.lock().unwrap();
+        let t = now();
+        ids.retain(|_, (_, at)| t.saturating_sub(*at) < 24 * 3600);
+        ids.insert(btid, (user_id, t));
+    }
+    launch::spawn(&launch::launch_uri(&ticket, target, btid)).map_err(e)?;
 
     let username = state
         .store
@@ -622,7 +634,7 @@ async fn launch_one(app: &AppHandle, state: &Arc<AppState>, user_id: u64, target
     let state = state.clone();
     let target = target.clone();
     tauri::async_runtime::spawn(async move {
-        track_new_client(app, state, before, user_id, username, target, auto_rejoin, low_power).await;
+        track_new_client(app, state, before, btid, user_id, username, target, auto_rejoin, low_power).await;
     });
     Ok(())
 }
@@ -633,6 +645,7 @@ async fn track_new_client(
     app: AppHandle,
     state: Arc<AppState>,
     before: HashSet<u32>,
+    btid: u64,
     user_id: u64,
     username: String,
     target: Target,
@@ -645,20 +658,38 @@ async fn track_new_client(
         tokio::time::sleep(Duration::from_millis(500)).await;
         let now_pids = launch::roblox_pids(&mut sys);
         let pid = {
-            let mut claimed = state.claimed.lock().unwrap();
-            let mut fresh: Vec<(u64, u32)> = now_pids
-                .iter()
-                .filter(|p| !before.contains(p) && !claimed.contains(p))
-                .map(|p| {
-                    let st = sys
-                        .process(sysinfo::Pid::from_u32(*p))
-                        .map(|pr| pr.start_time())
-                        .unwrap_or(u64::MAX);
-                    (st, *p)
-                })
+            // The client whose command line carries this launch's tracker id
+            // is ours for sure; otherwise the oldest new client that no
+            // other launch can claim by its own tracker id.
+            let others: Vec<String> = state
+                .launch_ids
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| **k != btid)
+                .map(|k| k.to_string())
                 .collect();
+            let mine = btid.to_string();
+            let mut claimed = state.claimed.lock().unwrap();
+            let mut exact = None;
+            let mut fresh: Vec<(u64, u32)> = Vec::new();
+            for p in now_pids.iter().filter(|p| !before.contains(p) && !claimed.contains(p)) {
+                let cmd = launch::cmdline(&mut sys, *p);
+                if cmd.contains(&mine) {
+                    exact = Some(*p);
+                    break;
+                }
+                if others.iter().any(|o| cmd.contains(o.as_str())) {
+                    continue;
+                }
+                let st = sys
+                    .process(sysinfo::Pid::from_u32(*p))
+                    .map(|pr| pr.start_time())
+                    .unwrap_or(u64::MAX);
+                fresh.push((st, *p));
+            }
             fresh.sort();
-            let pid = fresh.first().map(|(_, p)| *p);
+            let pid = exact.or_else(|| fresh.first().map(|(_, p)| *p));
             if let Some(p) = pid {
                 claimed.insert(p);
             }
@@ -1175,6 +1206,10 @@ fn presence_list(state: S<'_>) -> HashMap<u64, roblox::Presence> {
 /// covers its friends (use "Add each other"); accounts it can't see clearly
 /// are checked with their own session.
 async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
+    {
+        let st = state.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || st.logs.lock().unwrap().refresh()).await;
+    }
     let ids: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
     let Some(main) = state.main_id() else { return };
     if ids.is_empty() {
@@ -1203,10 +1238,7 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
             }
         }
     }
-    if map.is_empty() {
-        return;
-    }
-    let changed = {
+    let changed = !map.is_empty() && {
         let mut cur = state.presence.lock().unwrap();
         let changed = *cur != map;
         *cur = map.clone();
@@ -1223,16 +1255,31 @@ async fn refresh_presence(app: &AppHandle, state: &Arc<AppState>) {
     let mut emit = false;
     {
         let mut list = state.instances.lock().unwrap();
+        let logs = state.logs.lock().unwrap();
         for i in list.iter_mut() {
-            let Some(p) = map.get(&i.user_id) else { continue };
-            let inside = p.kind == "in_game";
+            // The client's own log is the most reliable source; Roblox's
+            // presence fills in when there is no log for this client.
+            let (inside, where_) = match logs.state_for(i.user_id, i.started_at) {
+                Some(rbxlogs::State::InServer { place_id, job_id }) => (Some(true), Some((place_id, job_id))),
+                Some(rbxlogs::State::Joining { .. }) => (None, None),
+                Some(rbxlogs::State::Left) => (Some(false), None),
+                None => match map.get(&i.user_id) {
+                    Some(p) if p.kind == "in_game" => (Some(true), p.place_id.zip(p.job_id.clone())),
+                    Some(_) => (Some(false), None),
+                    None => (None, None),
+                },
+            };
+            let Some(inside) = inside else {
+                i.out_since = None;
+                continue;
+            };
             if i.in_server != Some(inside) {
                 i.in_server = Some(inside);
                 emit = true;
             }
             if inside {
                 i.out_since = None;
-                if let (Some(place), Some(job)) = (p.place_id, p.job_id.clone()) {
+                if let Some((place, job)) = where_ {
                     // Follow teleports and joins into other places.
                     if i.target.place_id() != Some(place) {
                         renamed.push((i.pid, place));
@@ -1306,6 +1353,32 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         return;
     }
     let main = state.main_id();
+    // Clients whose command line names one of Umbra's launches.
+    let ids = state.launch_ids.lock().unwrap().clone();
+    let mut by_id: Option<(u32, u64)> = None;
+    for p in &untracked {
+        let cmd = launch::cmdline(&mut sys, *p);
+        if let Some((_, (u, _))) = ids.iter().find(|(k, (u, _))| cmd.contains(&k.to_string()) && !tracked_users.contains(u)) {
+            by_id = Some((*p, *u));
+            break;
+        }
+    }
+    if let Some((pid, user_id)) = by_id {
+        let from_log = match state.logs.lock().unwrap().state_for(user_id, 0) {
+            Some(rbxlogs::State::InServer { place_id, job_id }) => Some((place_id, job_id)),
+            _ => None,
+        };
+        let found = match from_log {
+            Some(x) => Some(x),
+            None => match state.cookie(user_id) {
+                Ok(c) => state.api.in_game(user_id, &c).await,
+                Err(_) => None,
+            },
+        };
+        let (place, job) = found.unwrap_or((0, String::new()));
+        adopt(app, state, pid, user_id, place, job).await;
+        return;
+    }
     let mut accounts: Vec<u64> = state.store.read(|d| d.accounts.iter().map(|a| a.user_id).collect());
     accounts.retain(|u| !tracked_users.contains(u));
     accounts.sort_by_key(|u| Some(*u) != main);
@@ -1325,6 +1398,11 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         _ => None,
     };
     let Some((pid, (user_id, place, job))) = pick else { return };
+    adopt(app, state, pid, user_id, place, job).await;
+}
+
+async fn adopt(app: &AppHandle, state: &Arc<AppState>, pid: u32, user_id: u64, place: u64, job: String) {
+    let main = state.main_id();
     let username = state.store.read(|d| {
         d.accounts
             .iter()
@@ -1333,8 +1411,8 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
             .unwrap_or_default()
     });
     let (place_name, place_icon) = match state.api.game_detail(place).await {
-        Ok(g) => (Some(g.name), g.icon),
-        Err(_) => (None, None),
+        Ok(g) if place != 0 => (Some(g.name), g.icon),
+        _ => (None, None),
     };
     let alt = main.is_some() && main != Some(user_id);
     let (low_power, muted) = state
@@ -1345,7 +1423,8 @@ async fn adopt_untracked(app: &AppHandle, state: &Arc<AppState>) {
         pid,
         user_id,
         username,
-        target: Target::Server { place_id: place, job_id: job },
+        // Unknown place for now: the next status check fills it in.
+        target: if place == 0 { Target::Follow { user_id } } else { Target::Server { place_id: place, job_id: job } },
         place_name,
         place_icon,
         started_at: now(),
@@ -1461,9 +1540,7 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
         let mut afk_due: Option<u64> = None;
         let mut afk_warned = false;
         loop {
-            // Low-usage mode checks less often.
-            let eco = state.store.read(|d| d.settings.eco_mode);
-            tokio::time::sleep(Duration::from_secs(if eco { 8 } else { 3 })).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
             tick += 1;
             update_presence(&state);
             check_idle(&app, &state);
@@ -1704,8 +1781,20 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Open Umbra", true, None::<&str>)?;
     let close_all = MenuItem::with_id(app, "close_all", "Close all Roblox clients", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Umbra", true, None::<&str>)?;
+    // Window tools, so they work without opening the window.
+    let tile = MenuItem::with_id(app, "tile", "Tile windows", true, None::<&str>)?;
+    let focus = MenuItem::with_id(app, "tile_main", "Tile: main focus", true, None::<&str>)?;
+    let min = MenuItem::with_id(app, "minimize", "Minimize all", true, None::<&str>)?;
+    let front = MenuItem::with_id(app, "front", "Bring all to front", true, None::<&str>)?;
+    let afk = MenuItem::with_id(app, "afk", "Anti-AFK now", true, None::<&str>)?;
+    let trim = MenuItem::with_id(app, "trim", "Trim RAM", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &close_all, &sep, &quit])?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &sep, &tile, &focus, &min, &front, &afk, &trim, &sep2, &close_all, &sep3, &quit],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("umbra")
         .tooltip("Umbra")
@@ -1716,6 +1805,26 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "close_all" => {
                 if let Some(state) = app.try_state::<Arc<AppState>>() {
                     close_all_clients(app, &state);
+                }
+            }
+            "tile" | "tile_main" | "minimize" | "front" | "trim" => {
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    let pids = all_client_pids(&state);
+                    match ev.id().as_ref() {
+                        "tile" => drop(winextra::tile(&pids, false)),
+                        "tile_main" => drop(winextra::tile(&pids, true)),
+                        "minimize" => drop(winextra::show_all(&pids, true)),
+                        "front" => drop(winextra::show_all(&pids, false)),
+                        _ => drop(trim_pids(&pids)),
+                    }
+                }
+            }
+            "afk" => {
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    let st: Arc<AppState> = state.inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        run_anti_afk(&st, true).await;
+                    });
                 }
             }
             "quit" => app.exit(0),
@@ -1777,6 +1886,8 @@ pub fn run() {
                 main_job: Mutex::new(None),
                 client_windows: Mutex::new(HashMap::new()),
                 presence: Mutex::new(HashMap::new()),
+                logs: Mutex::new(rbxlogs::Logs::default()),
+                launch_ids: Mutex::new(HashMap::new()),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {

@@ -36,8 +36,26 @@ impl Target {
     }
 }
 
-pub fn launch_uri(ticket: &str, target: &Target) -> String {
-    let btid: u64 = rand::random::<u64>() % 900_000_000_000 + 100_000_000_000;
+/// A random browser tracker id. Roblox passes it on the client's command
+/// line, so it tells which process belongs to which launch.
+pub fn new_tracker_id() -> u64 {
+    rand::random::<u64>() % 900_000_000_000 + 100_000_000_000
+}
+
+/// The process's command line as one string (empty if unreadable).
+pub fn cmdline(sys: &mut System, pid: u32) -> String {
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[p]),
+        false,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+    sys.process(p)
+        .map(|pr| pr.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+pub fn launch_uri(ticket: &str, target: &Target, btid: u64) -> String {
     let attempt = format!("{:032x}", rand::random::<u128>());
     let q = match target {
         Target::Game { place_id } => format!(

@@ -82,7 +82,7 @@ export default function SettingsPage() {
 
       <h2>Appearance</h2>
       <div className="panel rows">
-        <Row label="Low-usage mode" help="Makes Umbra itself as light as possible: no glass, blur, glow or animation, no popular games feed, slower background checks, and with Close to tray on, closing the window fully unloads it so only the tray icon stays running. Stays pure black.">
+        <Row label="Low-usage mode" help="Makes Umbra itself as light as possible: no glass, blur, glow or animation, and no popular games feed. Background checks (in-game status, rejoins, anti-AFK) keep full speed. With Close to tray on, closing the window fully unloads it; the tray icon's menu still has tiling, minimize, anti-AFK and trim. Stays pure black.">
           <Toggle on={s.eco_mode} onChange={(v) => update({ eco_mode: v })} />
         </Row>
         <Row label="Accent" help="Colour for buttons, toggles and the active dock icon.">
