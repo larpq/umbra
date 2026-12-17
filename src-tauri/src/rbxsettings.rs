@@ -162,8 +162,8 @@ pub fn set_readonly(on: bool) {
     }
 }
 
-/// Writes the frame rate cap and/or quality level. Values that aren't in the
-/// file already are left alone.
+/// Writes the frame rate cap and/or quality level, and turns fullscreen off.
+/// Values that aren't in the file already are left alone.
 pub fn write_basic(fps: Option<i64>, quality: Option<i64>) -> Result<()> {
     let Some(file) = basic_file() else { return Ok(()) };
     let Ok(mut xml) = fs::read_to_string(&file) else { return Ok(()) };
@@ -180,6 +180,8 @@ pub fn write_basic(fps: Option<i64>, quality: Option<i64>) -> Result<()> {
             .replace(&xml, format!(r#"<token name="SavedQualityLevel">{q}</token>"#).as_str())
             .into_owned();
     }
+    // Clients always open windowed, so tiling and multi-instance behave.
+    xml = xml.replace(r#"<bool name="Fullscreen">true</bool>"#, r#"<bool name="Fullscreen">false</bool>"#);
     if xml != orig {
         fs::write(&file, xml)?;
     }
