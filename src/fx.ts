@@ -18,7 +18,8 @@ export function installPointerFx() {
       const t = e.target as Element | null;
       if (!t || !t.closest) return;
 
-      const s = t.closest<HTMLElement>(SPOT);
+      const cls = document.documentElement.classList;
+      const s = cls.contains("no-spot") ? null : t.closest<HTMLElement>(SPOT);
       if (spotEl && spotEl !== s) {
         spotEl.style.removeProperty("--mx");
         spotEl.style.removeProperty("--my");
@@ -30,7 +31,7 @@ export function installPointerFx() {
         s.style.setProperty("--my", `${e.clientY - r.top}px`);
       }
 
-      const m = t.closest<HTMLElement>(MAGNET);
+      const m = cls.contains("no-magnet") || cls.contains("no-motion") ? null : t.closest<HTMLElement>(MAGNET);
       if (magEl && magEl !== m) magEl.style.translate = "";
       magEl = m;
       if (m && !(m as HTMLButtonElement).disabled) {

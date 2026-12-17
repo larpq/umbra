@@ -81,6 +81,8 @@ export type Instance = {
   place_icon: string | null;
   started_at: number;
   auto_rejoin: boolean;
+  low_power: boolean;
+  last_active: number;
 };
 
 export type Outfit = { id: number; name: string; thumb: string | null };
@@ -103,6 +105,16 @@ export type Settings = {
   follow_main: boolean;
   low_power_alts: boolean;
   alt_fps: number;
+  idle_reminder: boolean;
+  idle_minutes: number;
+  close_to_tray: boolean;
+  accent: "mono" | "ice" | "violet" | "rose" | "mint" | "amber";
+  glass: boolean;
+  animations: boolean;
+  magnetic: boolean;
+  spotlight: boolean;
+  ambient: boolean;
+  dock_magnify: boolean;
   discord_rpc: boolean;
   discord_app_id: string;
   discord_join_button: boolean;
@@ -153,6 +165,8 @@ export const api = {
   instances: () => invoke<Instance[]>("instances_list"),
   kill: (pid: number) => invoke<boolean>("instance_kill", { pid }),
   killAll: () => invoke<void>("instances_kill_all"),
+  focus: (pid: number) => invoke<boolean>("instance_focus", { pid }),
+  serverHop: (pids: number[]) => invoke<LaunchReport>("server_hop", { pids }),
   setRejoin: (pid: number, on: boolean) => invoke<void>("instance_set_rejoin", { pid, on }),
   settings: () => invoke<Settings>("settings_get"),
   saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),

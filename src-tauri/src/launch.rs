@@ -291,6 +291,90 @@ mod power {
 
 pub use power::{efficiency_mode, trim_memory};
 
+#[cfg(windows)]
+mod windows_ui {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    /// Process that owns the window the user is looking at.
+    pub fn foreground_pid() -> Option<u32> {
+        unsafe {
+            let h = GetForegroundWindow();
+            if h.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            Some(pid)
+        }
+    }
+
+    /// Milliseconds since the last keyboard or mouse input anywhere.
+    pub fn idle_ms() -> u64 {
+        unsafe {
+            let mut info = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if GetLastInputInfo(&mut info) == 0 {
+                return 0;
+            }
+            GetTickCount().wrapping_sub(info.dwTime) as u64
+        }
+    }
+
+    struct Find {
+        pid: u32,
+        hwnd: HWND,
+    }
+
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Find);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == f.pid && IsWindowVisible(hwnd) != 0 {
+            f.hwnd = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    /// Brings a client's window to the front.
+    pub fn focus(pid: u32) -> bool {
+        unsafe {
+            let mut f = Find { pid, hwnd: std::ptr::null_mut() };
+            EnumWindows(Some(each), &mut f as *mut Find as LPARAM);
+            if f.hwnd.is_null() {
+                return false;
+            }
+            if IsIconic(f.hwnd) != 0 {
+                ShowWindow(f.hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(f.hwnd) != 0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod windows_ui {
+    pub fn foreground_pid() -> Option<u32> {
+        None
+    }
+    pub fn idle_ms() -> u64 {
+        0
+    }
+    pub fn focus(_pid: u32) -> bool {
+        false
+    }
+}
+
+pub use windows_ui::{focus, foreground_pid, idle_ms};
+
 #[cfg(not(windows))]
 mod win {
     use super::*;

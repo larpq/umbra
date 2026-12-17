@@ -15,6 +15,10 @@
   --spring: cubic-bezier(.34, 1.56, .64, 1);
   --ease: cubic-bezier(.2, .8, .2, 1);
   --blur: blur(24px) saturate(160%);
+  --accent: #ffffff;
+  --accent-2: #dcdce0;
+  --on-accent: #000000;
+  --accent-glow: rgba(255, 255, 255, .18);
   color-scheme: dark;
 }
 
@@ -83,8 +87,8 @@ h2 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: upper
   background: linear-gradient(180deg, rgba(255, 255, 255, .10), rgba(255, 255, 255, .03)), rgba(0, 0, 0, .35);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 0 0 1px rgba(255, 255, 255, .06), 0 4px 14px rgba(0, 0, 0, .4); transition: background .2s, color .2s; }
 .dock-tile:hover { color: #fff; background: linear-gradient(180deg, rgba(255, 255, 255, .18), rgba(255, 255, 255, .05)); }
-.dock-tile.on { color: #000; background: linear-gradient(180deg, #fff, #d9d9de); box-shadow: inset 0 1px 0 #fff, 0 6px 22px rgba(255, 255, 255, .18); }
-.dock-dot { position: absolute; bottom: -8px; width: 4px; height: 4px; border-radius: 50%; background: #fff; opacity: 0; transform: scale(0); transition: .3s var(--spring); }
+.dock-tile.on { color: var(--on-accent); background: linear-gradient(180deg, var(--accent), var(--accent-2)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 6px 22px var(--accent-glow); }
+.dock-dot { position: absolute; bottom: -8px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: 0; transform: scale(0); transition: .3s var(--spring); }
 .dock-tile.on .dock-dot { opacity: .9; transform: none; }
 .dock-badge { position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--good); color: #000; font-size: 10px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 0 0 2px #000; animation: pop .4s var(--spring); }
 .dock-label { position: absolute; bottom: calc(100% + 14px); left: 50%; transform: translateX(-50%); white-space: nowrap; padding: 5px 10px; border-radius: 10px; font-size: 12px; color: #fff; pointer-events: none;
@@ -97,8 +101,8 @@ h2 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: upper
   transition: background-color .2s, border-color .2s, opacity .2s, translate .35s var(--spring), transform .2s var(--spring); }
 .btn:hover { border-color: var(--edge-2); background-color: var(--glass-2); }
 .btn:active { transform: scale(.96); }
-.btn.primary { background: linear-gradient(180deg, #fff, #dcdce0); color: #000; border-color: transparent; font-weight: 600; box-shadow: inset 0 1px 0 #fff, 0 6px 24px rgba(255, 255, 255, .14); }
-.btn.primary:hover { box-shadow: inset 0 1px 0 #fff, 0 8px 32px rgba(255, 255, 255, .24); }
+.btn.primary { background: linear-gradient(180deg, var(--accent), var(--accent-2)); color: var(--on-accent); border-color: transparent; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 6px 24px var(--accent-glow); }
+.btn.primary:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 8px 32px var(--accent-glow); filter: brightness(1.05); }
 .btn.ghost { background: none; border-color: transparent; box-shadow: none; backdrop-filter: none; color: var(--dim); }
 .btn.ghost:hover { color: var(--text); background: var(--glass); }
 .btn.danger:hover { color: var(--bad); border-color: rgba(255, 107, 107, .3); }
@@ -122,8 +126,8 @@ select.input option { background: #111; }
 .toggle { width: 42px; height: 24px; border-radius: 20px; background: rgba(255, 255, 255, .1); position: relative; transition: background .3s var(--ease); flex: none; box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5); }
 .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #8e8e93; transition: transform .4s var(--spring), background .3s, width .2s; }
 .toggle:active::after { width: 22px; }
-.toggle.on { background: #fff; }
-.toggle.on::after { transform: translateX(18px); background: #000; }
+.toggle.on { background: var(--accent); }
+.toggle.on::after { transform: translateX(18px); background: var(--on-accent); }
 .toggle.on:active::after { transform: translateX(14px); }
 
 .seg { display: inline-flex; border-radius: 12px; padding: 3px; gap: 2px; box-shadow: none; }
@@ -145,7 +149,7 @@ select.input option { background: #111; }
 .game .name { margin-top: 9px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .game .meta { color: var(--dim); font-size: 12px; display: flex; gap: 10px; }
 .game .play-fab { position: absolute; right: 9px; bottom: 9px; width: 38px; height: 38px; border-radius: 50%; color: #000; display: grid; place-items: center; z-index: 2;
-  background: linear-gradient(180deg, #fff, #dcdce0); box-shadow: 0 6px 20px rgba(0, 0, 0, .5); opacity: 0; transform: translateY(8px) scale(.6); transition: opacity .25s, transform .45s var(--spring), translate .35s var(--spring); }
+  background: linear-gradient(180deg, var(--accent), var(--accent-2)); color: var(--on-accent); box-shadow: 0 6px 20px rgba(0, 0, 0, .5); opacity: 0; transform: translateY(8px) scale(.6); transition: opacity .25s, transform .45s var(--spring), translate .35s var(--spring); }
 .game:hover .play-fab { opacity: 1; transform: none; }
 .game .play-fab:active { transform: scale(.88); }
 
@@ -169,10 +173,10 @@ select.input option { background: #111; }
 
 .chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 6px; border-radius: 20px; font-size: 12px; color: var(--dim); box-shadow: none; transition: color .2s, border-color .2s, background-color .2s, translate .35s var(--spring); }
 .chip:hover { color: var(--text); }
-.chip.on { color: #000; background: #fff; border-color: #fff; }
+.chip.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .badge { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--edge-2); color: var(--dim); }
 .badge.bad { color: var(--bad); border-color: rgba(255, 107, 107, .3); background: rgba(255, 107, 107, .06); }
-.main-tag { font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #000; background: #fff; border-radius: 5px; padding: 1px 6px; }
+.main-tag { font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--on-accent); background: var(--accent); border-radius: 5px; padding: 1px 6px; }
 
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .dot.good { background: var(--good); box-shadow: 0 0 10px rgba(52, 211, 153, .6); animation: breathe 2.4s ease-in-out infinite; }
@@ -193,7 +197,7 @@ select.input option { background: #111; }
 .menu-item { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; width: 100%; text-align: left; transition: background .15s; }
 .menu-item:hover { background: rgba(255, 255, 255, .07); }
 .check { width: 18px; height: 18px; border-radius: 6px; border: 1.5px solid var(--edge-2); display: grid; place-items: center; flex: none; transition: .25s var(--spring); }
-.check.on { background: #fff; border-color: #fff; color: #000; transform: scale(1.05); }
+.check.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); transform: scale(1.05); }
 .menu-foot { display: flex; gap: 6px; padding: 6px 4px 2px; border-top: 1px solid rgba(255, 255, 255, .06); margin-top: 4px; }
 
 /* ---- Feature banner & game page --------------------------------------- */
@@ -213,7 +217,7 @@ select.input option { background: #111; }
 .stats b { color: var(--text); font-weight: 600; margin-right: 4px; }
 .desc { color: var(--dim); white-space: pre-wrap; max-height: 120px; overflow: hidden; margin-top: 18px; user-select: text; mask-image: linear-gradient(#000 70%, transparent); }
 .bar { height: 5px; border-radius: 5px; background: rgba(255, 255, 255, .08); overflow: hidden; width: 90px; }
-.bar i { display: block; height: 100%; background: linear-gradient(90deg, #fff, #bbb); border-radius: 5px; animation: grow .8s var(--ease) both; transform-origin: left; }
+.bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: 5px; animation: grow .8s var(--ease) both; transform-origin: left; }
 @keyframes grow { from { transform: scaleX(0); } }
 
 /* ---- Outfits --------------------------------------------------------- */
@@ -256,6 +260,29 @@ select.input option { background: #111; }
 .flex { display: flex; align-items: center; gap: 10px; }
 .wrap { flex-wrap: wrap; }
 .mt { margin-top: 16px; }
+
+/* ---- Accents --------------------------------------------------------- */
+[data-accent="ice"] { --accent: #9ad8ff; --accent-2: #5fb4ee; --on-accent: #001523; --accent-glow: rgba(110, 190, 255, .3); }
+[data-accent="violet"] { --accent: #c4b2ff; --accent-2: #8f74ff; --on-accent: #12062e; --accent-glow: rgba(150, 120, 255, .32); }
+[data-accent="rose"] { --accent: #ffb3c7; --accent-2: #ff6f95; --on-accent: #2e0612; --accent-glow: rgba(255, 110, 150, .3); }
+[data-accent="mint"] { --accent: #a6f5d2; --accent-2: #4fdba3; --on-accent: #02261a; --accent-glow: rgba(80, 220, 160, .28); }
+[data-accent="amber"] { --accent: #ffd98a; --accent-2: #ffb02e; --on-accent: #2b1a00; --accent-glow: rgba(255, 180, 50, .28); }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; outline: 1px solid var(--edge-2); transition: transform .3s var(--spring); }
+.swatch:hover { transform: scale(1.12); }
+.swatch.on { border-color: #000; outline: 2px solid var(--text); }
+
+/* ---- Liquid glass off: flat OLED surfaces ----------------------------- */
+.no-glass .glass, .no-glass .panel, .no-glass .btn:not(.primary):not(.ghost), .no-glass .input, .no-glass .seg, .no-glass .chip:not(.on), .no-glass .picker-btn,
+.no-glass .status-pill, .no-glass .menu, .no-glass .modal, .no-glass .toast, .no-glass .outfit, .no-glass .render {
+  background: #0b0b0c; backdrop-filter: none; box-shadow: none; border-color: #1d1d1f;
+}
+.no-glass .dock-glass { background: #0b0b0c; backdrop-filter: none; }
+.no-glass .dock-tile:not(.on) { background: #151517; box-shadow: none; }
+.no-glass .game .art::after { display: none; }
+.no-glass .modal-bg { backdrop-filter: none; }
+
+/* ---- Animations off ---------------------------------------------------- */
+.no-motion *, .no-motion *::before, .no-motion *::after { animation: none !important; transition: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

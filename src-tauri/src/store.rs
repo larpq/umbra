@@ -52,6 +52,19 @@ pub struct Settings {
     pub low_power_alts: bool,
     pub alt_fps: u32,
 
+    // Reminders, tray and appearance
+    pub idle_reminder: bool,
+    pub idle_minutes: u32,
+    pub close_to_tray: bool,
+    /// "mono" | "ice" | "violet" | "rose" | "mint" | "amber"
+    pub accent: String,
+    pub glass: bool,
+    pub animations: bool,
+    pub magnetic: bool,
+    pub spotlight: bool,
+    pub ambient: bool,
+    pub dock_magnify: bool,
+
     // Discord
     pub discord_rpc: bool,
     pub discord_app_id: String,
@@ -83,6 +96,16 @@ impl Default for Settings {
             follow_main: true,
             low_power_alts: false,
             alt_fps: 30,
+            idle_reminder: true,
+            idle_minutes: 15,
+            close_to_tray: false,
+            accent: "mono".into(),
+            glass: true,
+            animations: true,
+            magnetic: true,
+            spotlight: true,
+            ambient: true,
+            dock_magnify: true,
             discord_rpc: false,
             discord_app_id: String::new(),
             discord_join_button: false,

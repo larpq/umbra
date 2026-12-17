@@ -15,7 +15,9 @@ const TOP_ROOM = 34; // space above the dock for the bulge and magnified icons
  * Floating liquid-glass dock. The glass swells up under the cursor and the
  * icons near it grow, both on a spring so it feels fluid.
  */
-export function Dock({ items, active, onPick }: { items: DockItem[]; active: string; onPick: (id: string) => void }) {
+export function Dock({ items, active, onPick, liquid = true }: { items: DockItem[]; active: string; onPick: (id: string) => void; liquid?: boolean }) {
+  const liquidRef = useRef(liquid);
+  liquidRef.current = liquid;
   const width = PAD * 2 + items.length * TILE + (items.length - 1) * GAP;
   const glassRef = useRef<HTMLDivElement>(null);
   const strokeRef = useRef<SVGPathElement>(null);
@@ -62,7 +64,7 @@ export function Dock({ items, active, onPick }: { items: DockItem[]; active: str
   const move = (e: React.PointerEvent) => {
     const r = wrapRef.current!.getBoundingClientRect();
     target.current.x = Math.min(width - H / 2, Math.max(H / 2, e.clientX - r.left));
-    target.current.h = RISE;
+    target.current.h = liquidRef.current ? RISE : 0;
   };
   const leave = () => {
     target.current.h = 0;

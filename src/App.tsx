@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { api, errText, accountName, type Account, type Instance, type Target } from "./api";
+import { api, errText, accountName, type Account, type Instance, type Settings, type Target } from "./api";
 import { AppCtx, Avatar, Icon, useApp, type Route } from "./ui";
 import { Dock } from "./dock";
 import Home from "./pages/Home";
@@ -38,6 +38,36 @@ export default function App() {
   const [launching, setLaunching] = useState(false);
   const [multi, setMulti] = useState(false);
   const [ambient, setAmbient] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Settings | null>(null);
+
+  useEffect(() => {
+    api.settings().then(setSettings);
+  }, []);
+
+  // Appearance settings become classes on <html> so CSS and fx.ts follow them.
+  useEffect(() => {
+    if (!settings) return;
+    const c = document.documentElement.classList;
+    c.toggle("no-glass", !settings.glass);
+    c.toggle("no-motion", !settings.animations);
+    c.toggle("no-magnet", !settings.magnetic);
+    c.toggle("no-spot", !settings.spotlight);
+    document.documentElement.dataset.accent = settings.accent;
+  }, [settings]);
+
+  const updateSettings = useCallback(
+    async (patch: Partial<Settings>) => {
+      if (!settings) return null;
+      const next = { ...settings, ...patch };
+      setSettings(next);
+      try {
+        return await api.saveSettings(next);
+      } catch (e) {
+        return errText(e);
+      }
+    },
+    [settings],
+  );
 
   const toast = useCallback((msg: string, kind: Toast["kind"] = "info") => {
     const id = Math.random();
@@ -112,8 +142,8 @@ export default function App() {
   );
 
   const ctx = useMemo(
-    () => ({ accounts, reloadAccounts, selected, setSelected, go: setRoute, toast, play, launching, setAmbient }),
-    [accounts, reloadAccounts, selected, setSelected, toast, play, launching],
+    () => ({ accounts, reloadAccounts, selected, setSelected, go: setRoute, toast, play, launching, setAmbient, settings, updateSettings }),
+    [accounts, reloadAccounts, selected, setSelected, toast, play, launching, settings, updateSettings],
   );
 
   const win = getCurrentWindow();
@@ -122,8 +152,8 @@ export default function App() {
 
   return (
     <AppCtx.Provider value={ctx}>
-      <div className="ambient" style={{ opacity: ambient ? 1 : 0 }}>
-        {ambient && <img key={ambient} src={ambient} alt="" />}
+      <div className="ambient" style={{ opacity: ambient && settings?.ambient !== false ? 1 : 0 }}>
+        {ambient && settings?.ambient !== false && <img key={ambient} src={ambient} alt="" />}
       </div>
       <div className="app">
         <header className="titlebar" data-tauri-drag-region>
@@ -170,6 +200,7 @@ export default function App() {
             badge: n.page === "running" ? instances.length : undefined,
           }))}
           active={activeNav}
+          liquid={settings ? settings.glass && settings.dock_magnify && settings.animations : true}
           onPick={(id) => {
             if (id !== "home" && id !== "discover" && id !== "game") setAmbient(null);
             setRoute({ page: id } as Route);

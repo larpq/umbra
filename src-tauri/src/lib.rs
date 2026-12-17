@@ -15,6 +15,7 @@ use std::time::Duration;
 use store::{now, Account, GameRef, Settings, Store};
 use sysinfo::System;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 type Res<T> = std::result::Result<T, String>;
 
@@ -33,6 +34,10 @@ pub struct Instance {
     pub started_at: u64,
     pub auto_rejoin: bool,
     pub low_power: bool,
+    /// Last time the user had this client focused and was giving input.
+    pub last_active: u64,
+    #[serde(skip)]
+    pub idle_notified: bool,
 }
 
 pub struct AppState {
@@ -682,6 +687,8 @@ async fn track_new_client(
             started_at: store::now(),
             auto_rejoin,
             low_power,
+            last_active: store::now(),
+            idle_notified: false,
         });
         state.emit_instances(&app);
         let _ = app.emit("library-changed", ());
@@ -770,10 +777,16 @@ fn update_presence(state: &AppState) {
 
 #[tauri::command]
 async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target) -> Res<LaunchReport> {
+    let state: Arc<AppState> = state.inner().clone();
+    run_launch(&app, &state, user_ids, target).await
+}
+
+async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, target: Target) -> Res<LaunchReport> {
+    let app = app.clone();
+    let state = state.clone();
     if user_ids.is_empty() {
         return Err("Pick at least one account".into());
     }
-    let state: Arc<AppState> = state.inner().clone();
     let mut warning = prepare_roblox(&state);
     let (delay, auto_rejoin, follow_main) = state.store.read(|d| {
         (d.settings.launch_delay_ms, d.settings.auto_rejoin, d.settings.follow_main)
@@ -864,6 +877,86 @@ async fn target_universe_match(state: &AppState, a: u64, b: u64) -> bool {
 }
 
 #[tauri::command]
+fn instance_focus(pid: u32) -> bool {
+    launch::focus(pid)
+}
+
+/// Moves a group of clients in the same game to a different public server
+/// with room for all of them, main account first.
+#[tauri::command]
+async fn server_hop(app: AppHandle, state: S<'_>, pids: Vec<u32>) -> Res<LaunchReport> {
+    let state: Arc<AppState> = state.inner().clone();
+    let group: Vec<Instance> = state
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|i| pids.contains(&i.pid))
+        .cloned()
+        .collect();
+    if group.is_empty() {
+        return Err("Those clients aren't running anymore".into());
+    }
+    let place = group
+        .iter()
+        .find_map(|i| i.target.place_id())
+        .ok_or("Can't hop: Umbra doesn't know which game these clients are in")?;
+    if group.iter().any(|i| i.target.is_private()) {
+        return Err("Server hop only works in public servers".into());
+    }
+
+    // Servers the group is in now, so we don't hop back into one.
+    let mut current: HashSet<String> = group
+        .iter()
+        .filter_map(|i| match &i.target {
+            Target::Server { job_id, .. } => Some(job_id.clone()),
+            _ => None,
+        })
+        .collect();
+    if let Some(m) = state.main_id().filter(|m| group.iter().any(|i| i.user_id == *m)) {
+        if let Ok(c) = state.cookie(m) {
+            if let Some((_, job)) = state.api.in_game(m, &c).await {
+                current.insert(job);
+            }
+        }
+    }
+
+    let need = group.len() as u64;
+    let mut pick = None;
+    let mut cursor = None;
+    for _ in 0..3 {
+        let page = state.api.servers(place, cursor.clone()).await.map_err(e)?;
+        let mut options: Vec<_> = page
+            .servers
+            .into_iter()
+            .filter(|s| !current.contains(&s.id) && s.max_players.saturating_sub(s.playing) >= need)
+            .collect();
+        if !options.is_empty() {
+            // Prefer busy servers, but vary the choice a little.
+            options.truncate(20);
+            let i = rand::random::<usize>() % options.len();
+            pick = Some(options.swap_remove(i).id);
+            break;
+        }
+        match page.next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+    }
+    let job = pick.ok_or("No other server has room for your whole group right now")?;
+
+    // Close the clients without triggering auto-rejoin, then relaunch.
+    state.instances.lock().unwrap().retain(|i| !pids.contains(&i.pid));
+    for i in &group {
+        launch::kill(i.pid);
+    }
+    state.emit_instances(&app);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let users: Vec<u64> = group.iter().map(|i| i.user_id).collect();
+    run_launch(&app, &state, users, Target::Server { place_id: place, job_id: job }).await
+}
+
+#[tauri::command]
 fn instances_list(state: S<'_>) -> Vec<Instance> {
     state.instances.lock().unwrap().clone()
 }
@@ -894,6 +987,38 @@ fn instance_set_rejoin(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
     state.emit_instances(&app);
 }
 
+/// Marks the focused client as active while the user is giving input, and
+/// sends one reminder per idle stretch before Roblox's 20-minute AFK kick.
+fn check_idle(app: &AppHandle, state: &AppState) {
+    let (on, minutes) = state.store.read(|d| (d.settings.idle_reminder, d.settings.idle_minutes));
+    let fg = launch::foreground_pid();
+    let typing = launch::idle_ms() < 5_000;
+    let t = now();
+    let mut alerts = Vec::new();
+    {
+        let mut list = state.instances.lock().unwrap();
+        for i in list.iter_mut() {
+            if Some(i.pid) == fg && typing {
+                i.last_active = t;
+                i.idle_notified = false;
+            } else if on && !i.idle_notified && t.saturating_sub(i.last_active) >= minutes as u64 * 60 {
+                i.idle_notified = true;
+                alerts.push(i.username.clone());
+            }
+        }
+    }
+    for name in alerts {
+        let body = format!("{name} has been idle for {minutes} minutes. Roblox disconnects idle players at 20.");
+        let _ = app
+            .notification()
+            .builder()
+            .title("Roblox client idle")
+            .body(&body)
+            .show();
+        let _ = app.emit("toast", body);
+    }
+}
+
 /// Background loop: notices closed or crashed clients and rejoins them when
 /// auto-rejoin is on (at most 5 times in 10 minutes per account).
 fn start_watcher(app: AppHandle, state: Arc<AppState>) {
@@ -904,6 +1029,7 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(3)).await;
             tick += 1;
             update_presence(&state);
+            check_idle(&app, &state);
             // Every 30 s: refresh the main account's server for Discord.
             if tick % 10 == 1 {
                 let main = state.main_id();
@@ -1029,10 +1155,80 @@ fn status(state: S<'_>) -> Status {
     }
 }
 
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id(app, "show", "Open Umbra", true, None::<&str>)?;
+    let close_all = MenuItem::with_id(app, "close_all", "Close all Roblox clients", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Umbra", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &close_all, &sep, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("umbra")
+        .tooltip("Umbra")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "show" => show_main(app),
+            "close_all" => {
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    let pids: Vec<u32> = state.instances.lock().unwrap().drain(..).map(|i| i.pid).collect();
+                    let mut sys = System::new();
+                    for pid in pids.into_iter().chain(launch::roblox_pids(&mut sys)) {
+                        launch::kill(pid);
+                    }
+                    state.emit_instances(app);
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    let to_tray = window
+                        .app_handle()
+                        .try_state::<Arc<AppState>>()
+                        .map(|s| s.store.read(|d| d.settings.close_to_tray))
+                        .unwrap_or(false);
+                    if to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir().expect("data dir");
             let state = Arc::new(AppState {
@@ -1054,6 +1250,7 @@ pub fn run() {
                 }
             }
             start_watcher(app.handle().clone(), state.clone());
+            setup_tray(app)?;
             app.manage(state);
             Ok(())
         })
@@ -1086,6 +1283,8 @@ pub fn run() {
             instance_kill,
             instances_kill_all,
             instance_set_rejoin,
+            instance_focus,
+            server_hop,
             settings_get,
             settings_set,
             status,

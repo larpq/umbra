@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, errText, type Settings } from "../api";
+import { type Settings } from "../api";
 import { Toggle, useApp } from "../ui";
 
 const PRESETS: Record<string, Partial<Settings>> = {
@@ -34,25 +34,23 @@ const PRESETS: Record<string, Partial<Settings>> = {
   },
 };
 
-export default function SettingsPage() {
-  const { toast } = useApp();
-  const [s, setS] = useState<Settings | null>(null);
+const ACCENTS: [Settings["accent"], string][] = [
+  ["mono", "#ffffff"],
+  ["ice", "#7cc8ff"],
+  ["violet", "#a08cff"],
+  ["rose", "#ff86a6"],
+  ["mint", "#6fe5b5"],
+  ["amber", "#ffc455"],
+];
 
-  useEffect(() => {
-    api.settings().then(setS);
-  }, []);
+export default function SettingsPage() {
+  const { toast, settings: s, updateSettings } = useApp();
 
   if (!s) return <div className="page" />;
 
   const update = async (patch: Partial<Settings>) => {
-    const next = { ...s, ...patch };
-    setS(next);
-    try {
-      const warn = await api.saveSettings(next);
-      if (warn) toast(warn, "bad");
-    } catch (e) {
-      toast(errText(e), "bad");
-    }
+    const warn = await updateSettings(patch);
+    if (warn) toast(warn, "bad");
   };
 
   const num = (v: string) => (v === "" ? null : Number(v));
@@ -61,6 +59,53 @@ export default function SettingsPage() {
     <div className="page" style={{ maxWidth: 820 }}>
       <div className="page-head">
         <h1>Settings</h1>
+      </div>
+
+      <h2>Appearance</h2>
+      <div className="panel rows">
+        <Row label="Accent" help="Colour for buttons, toggles and the active dock icon.">
+          <div className="flex" style={{ gap: 8 }}>
+            {ACCENTS.map(([id, color]) => (
+              <button key={id} title={id} className={"swatch" + (s.accent === id ? " on" : "")} style={{ background: color }}
+                onClick={() => update({ accent: id })} />
+            ))}
+          </div>
+        </Row>
+        <Row label="Liquid glass" help="Frosted glass surfaces and the bulging dock. Off gives flat pure-black panels, which is a little lighter on older PCs.">
+          <Toggle on={s.glass} onChange={(v) => update({ glass: v })} />
+        </Row>
+        <Row label="Animations" help="Page transitions, springy hovers and pop-ins.">
+          <Toggle on={s.animations} onChange={(v) => update({ animations: v })} />
+        </Row>
+        <Row label="Dock bulge and magnify" help="The dock swells toward your cursor and its icons grow.">
+          <Toggle on={s.dock_magnify} onChange={(v) => update({ dock_magnify: v })} />
+        </Row>
+        <Row label="Magnetic buttons" help="Buttons lean toward your cursor.">
+          <Toggle on={s.magnetic} onChange={(v) => update({ magnetic: v })} />
+        </Row>
+        <Row label="Cursor glow" help="A soft light follows your cursor across panels.">
+          <Toggle on={s.spotlight} onChange={(v) => update({ spotlight: v })} />
+        </Row>
+        <Row label="Game art backdrop" help="The current game's art glows blurred behind the page.">
+          <Toggle on={s.ambient} onChange={(v) => update({ ambient: v })} />
+        </Row>
+      </div>
+
+      <h2>Window and reminders</h2>
+      <div className="panel rows">
+        <Row label="Close to tray" help="The close button hides Umbra to the system tray so it keeps watching your clients. Quit from the tray icon.">
+          <Toggle on={s.close_to_tray} onChange={(v) => update({ close_to_tray: v })} />
+        </Row>
+        <Row label="Idle reminder" help="A Windows notification when a client hasn't had your input for a while. Roblox disconnects idle players after 20 minutes.">
+          <Toggle on={s.idle_reminder} onChange={(v) => update({ idle_reminder: v })} />
+        </Row>
+        {s.idle_reminder && (
+          <Row label="Remind after" help="Minutes without input in that client.">
+            <select className="input" value={s.idle_minutes} onChange={(e) => update({ idle_minutes: Number(e.target.value) })}>
+              {[5, 10, 15, 17, 18].map((m) => <option key={m} value={m}>{m} minutes</option>)}
+            </select>
+          </Row>
+        )}
       </div>
 
       <h2>Launching</h2>
