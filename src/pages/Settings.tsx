@@ -1,7 +1,8 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { type Settings } from "../api";
 import { Toggle, useApp } from "../ui";
+import { findUpdate, installUpdate, useVersion } from "../updater";
 
 const PRESETS: Record<string, Partial<Settings>> = {
   Performance: {
@@ -45,6 +46,24 @@ const ACCENTS: [Settings["accent"], string][] = [
 
 export default function SettingsPage() {
   const { toast, settings: s, updateSettings } = useApp();
+  const version = useVersion();
+  const [checking, setChecking] = useState(false);
+
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      const u = await findUpdate();
+      if (!u) toast("You're on the latest version", "good");
+      else {
+        toast(`Installing Umbra ${u.version}…`, "info");
+        await installUpdate(u);
+      }
+    } catch (e) {
+      toast(`Couldn't check for updates: ${e}`, "bad");
+    } finally {
+      setChecking(false);
+    }
+  };
 
   if (!s) return <div className="page" />;
 
@@ -96,6 +115,14 @@ export default function SettingsPage() {
         <Row label="Close to tray" help="The close button hides Umbra to the system tray so it keeps watching your clients. Quit from the tray icon.">
           <Toggle on={s.close_to_tray} onChange={(v) => update({ close_to_tray: v })} />
         </Row>
+        <Row label="Automatic updates" help={`Checks for a new version on start and every 6 hours, and offers to install it. You're on ${version || "…"}.`}>
+          <div className="flex" style={{ gap: 8 }}>
+            <button className="btn sm ghost" onClick={checkNow} disabled={checking}>
+              {checking ? "Checking…" : "Check now"}
+            </button>
+            <Toggle on={s.auto_update} onChange={(v) => update({ auto_update: v })} />
+          </div>
+        </Row>
         <Row label="Idle reminder" help="A Windows notification when a client hasn't had your input for a while. Roblox disconnects idle players after 20 minutes.">
           <Toggle on={s.idle_reminder} onChange={(v) => update({ idle_reminder: v })} />
         </Row>
@@ -128,6 +155,19 @@ export default function SettingsPage() {
           <Row label="Alt frame rate" help="Frame rate cap for alt accounts.">
             <select className="input" value={s.alt_fps} onChange={(e) => update({ alt_fps: Number(e.target.value) })}>
               {[5, 10, 15, 20, 30, 45, 60].map((f) => <option key={f} value={f}>{f} FPS</option>)}
+            </select>
+          </Row>
+        )}
+        <Row label="Mute alts" help="Accounts other than your main start muted, through Windows' per-app volume. Unmute any client on the Running page.">
+          <Toggle on={s.mute_alts} onChange={(v) => update({ mute_alts: v })} />
+        </Row>
+        <Row label="Auto-hop" help="When your main's server drops below a player count, move your main and the alts in the same game to a busier server. Checks every 90 seconds, starting 4 minutes after joining.">
+          <Toggle on={s.auto_hop} onChange={(v) => update({ auto_hop: v })} />
+        </Row>
+        {s.auto_hop && (
+          <Row label="Hop below" help="Minimum players in your main's server.">
+            <select className="input" value={s.auto_hop_min_players} onChange={(e) => update({ auto_hop_min_players: Number(e.target.value) })}>
+              {[2, 4, 6, 8, 10, 15, 20].map((n) => <option key={n} value={n}>{n} players</option>)}
             </select>
           </Row>
         )}

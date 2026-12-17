@@ -351,8 +351,14 @@ impl Api {
     }
 
     pub async fn servers(&self, place_id: u64, cursor: Option<String>) -> Result<ServerPage> {
+        self.servers_sorted(place_id, cursor, false).await
+    }
+
+    /// Public servers, emptiest first when `asc`.
+    pub async fn servers_sorted(&self, place_id: u64, cursor: Option<String>, asc: bool) -> Result<ServerPage> {
+        let order = if asc { "Asc" } else { "Desc" };
         let mut url = format!(
-            "https://games.roblox.com/v1/games/{place_id}/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100"
+            "https://games.roblox.com/v1/games/{place_id}/servers/Public?sortOrder={order}&excludeFullGames=true&limit=100"
         );
         if let Some(c) = cursor {
             url.push_str(&format!("&cursor={}", urlencoding::encode(&c)));

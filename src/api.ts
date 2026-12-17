@@ -82,6 +82,7 @@ export type Instance = {
   started_at: number;
   auto_rejoin: boolean;
   low_power: boolean;
+  muted: boolean;
   last_active: number;
 };
 
@@ -105,9 +106,13 @@ export type Settings = {
   follow_main: boolean;
   low_power_alts: boolean;
   alt_fps: number;
+  mute_alts: boolean;
+  auto_hop: boolean;
+  auto_hop_min_players: number;
   idle_reminder: boolean;
   idle_minutes: number;
   close_to_tray: boolean;
+  auto_update: boolean;
   accent: "mono" | "ice" | "violet" | "rose" | "mint" | "amber";
   glass: boolean;
   animations: boolean;
@@ -168,6 +173,8 @@ export const api = {
   focus: (pid: number) => invoke<boolean>("instance_focus", { pid }),
   serverHop: (pids: number[]) => invoke<LaunchReport>("server_hop", { pids }),
   setRejoin: (pid: number, on: boolean) => invoke<void>("instance_set_rejoin", { pid, on }),
+  setMuted: (pid: number, on: boolean) => invoke<void>("instance_set_muted", { pid, on }),
+  tile: (mainFocus: boolean) => invoke<number>("tile_windows", { mainFocus }),
   settings: () => invoke<Settings>("settings_get"),
   saveSettings: (settings: Settings) => invoke<string | null>("settings_set", { settings }),
   status: () => invoke<{ multi_instance_active: boolean; roblox_running: number }>("status"),

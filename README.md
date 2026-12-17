@@ -24,7 +24,7 @@ A minimal, fast Roblox launcher for Windows. Pure black (OLED) interface, about 
 
 ## Install
 
-Download the installer from the latest [Build workflow run](../../actions/workflows/build.yml) (artifact `Umbra-windows`) or from Releases.
+Download `Umbra_x.y.z_x64-setup.exe` from the [latest release](../../releases/latest). Umbra checks for new versions itself and offers to update; your accounts and settings stay, since they live in `%APPDATA%\app.umbra.launcher`.
 
 ## Develop
 

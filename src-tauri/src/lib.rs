@@ -1,4 +1,5 @@
 mod discord;
+mod winextra;
 mod launch;
 mod login;
 mod rbxsettings;
@@ -34,6 +35,8 @@ pub struct Instance {
     pub started_at: u64,
     pub auto_rejoin: bool,
     pub low_power: bool,
+    /// Audio muted through Windows' per-app volume.
+    pub muted: bool,
     /// Last time the user had this client focused and was giving input.
     pub last_active: u64,
     #[serde(skip)]
@@ -677,6 +680,9 @@ async fn track_new_client(
             None => (None, None),
         };
 
+        let muted = state.store.read(|d| {
+            d.settings.mute_alts && d.main_account.is_some() && d.main_account != Some(user_id)
+        });
         state.instances.lock().unwrap().push(Instance {
             pid,
             user_id,
@@ -687,6 +693,7 @@ async fn track_new_client(
             started_at: store::now(),
             auto_rejoin,
             low_power,
+            muted,
             last_active: store::now(),
             idle_notified: false,
         });
@@ -886,6 +893,10 @@ fn instance_focus(pid: u32) -> bool {
 #[tauri::command]
 async fn server_hop(app: AppHandle, state: S<'_>, pids: Vec<u32>) -> Res<LaunchReport> {
     let state: Arc<AppState> = state.inner().clone();
+    hop_group(&app, &state, pids).await
+}
+
+async fn hop_group(app: &AppHandle, state: &Arc<AppState>, pids: Vec<u32>) -> Res<LaunchReport> {
     let group: Vec<Instance> = state
         .instances
         .lock()
@@ -950,10 +961,10 @@ async fn server_hop(app: AppHandle, state: S<'_>, pids: Vec<u32>) -> Res<LaunchR
     for i in &group {
         launch::kill(i.pid);
     }
-    state.emit_instances(&app);
+    state.emit_instances(app);
     tokio::time::sleep(Duration::from_secs(2)).await;
     let users: Vec<u64> = group.iter().map(|i| i.user_id).collect();
-    run_launch(&app, &state, users, Target::Server { place_id: place, job_id: job }).await
+    run_launch(app, state, users, Target::Server { place_id: place, job_id: job }).await
 }
 
 #[tauri::command]
@@ -985,6 +996,99 @@ fn instance_set_rejoin(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
         i.auto_rejoin = on;
     }
     state.emit_instances(&app);
+}
+
+#[tauri::command]
+fn instance_set_muted(app: AppHandle, state: S<'_>, pid: u32, on: bool) {
+    if let Some(i) = state.instances.lock().unwrap().iter_mut().find(|i| i.pid == pid) {
+        i.muted = on;
+    }
+    winextra::set_muted(&[(pid, on)]);
+    state.emit_instances(&app);
+}
+
+/// Arranges every running client on the screen: an even grid, or the main
+/// account large on the left with the others stacked beside it.
+#[tauri::command]
+fn tile_windows(state: S<'_>, main_focus: bool) -> Res<usize> {
+    let main = state.main_id();
+    let mut list: Vec<(bool, u64, u32)> = state
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| (Some(i.user_id) != main, i.started_at, i.pid))
+        .collect();
+    list.sort();
+    let pids: Vec<u32> = list.into_iter().map(|(_, _, p)| p).collect();
+    if pids.is_empty() {
+        return Err("No clients are running".into());
+    }
+    let n = winextra::tile(&pids, main_focus && main.is_some());
+    if n == 0 {
+        return Err("Couldn't find any Roblox windows to arrange".into());
+    }
+    Ok(n)
+}
+
+/// Keeps each client's mute in line with its setting. Runs repeatedly because
+/// a client's audio session only appears once it first plays sound.
+fn apply_mutes(state: &AppState) {
+    let list: Vec<(u32, bool)> = state.instances.lock().unwrap().iter().map(|i| (i.pid, i.muted)).collect();
+    if !list.is_empty() {
+        winextra::set_muted(&list);
+    }
+}
+
+/// If the main account's public server has dropped below the minimum, moves
+/// the main and every client in the same game to a busier one.
+async fn check_auto_hop(app: &AppHandle, state: &Arc<AppState>) {
+    let (on, min) = state.store.read(|d| (d.settings.auto_hop, d.settings.auto_hop_min_players));
+    let Some(main) = state.main_id().filter(|_| on) else { return };
+    let (main_inst, group): (Option<Instance>, Vec<u32>) = {
+        let list = state.instances.lock().unwrap();
+        let m = list.iter().find(|i| i.user_id == main).cloned();
+        let place = m.as_ref().and_then(|i| i.target.place_id());
+        let g = list
+            .iter()
+            .filter(|i| place.is_some() && i.target.place_id() == place && !i.target.is_private())
+            .map(|i| i.pid)
+            .collect();
+        (m, g)
+    };
+    let Some(m) = main_inst else { return };
+    // Give a fresh server a few minutes to fill before judging it.
+    if m.target.is_private() || now().saturating_sub(m.started_at) < 240 {
+        return;
+    }
+    let Ok(cookie) = state.cookie(main) else { return };
+    let Some((place, job)) = state.api.in_game(main, &cookie).await else { return };
+    let mut cursor = None;
+    let mut playing = None;
+    for _ in 0..3 {
+        let Ok(page) = state.api.servers_sorted(place, cursor.clone(), true).await else { return };
+        if let Some(sv) = page.servers.iter().find(|sv| sv.id == job) {
+            playing = Some(sv.playing);
+            break;
+        }
+        // Pages are emptiest first: once they pass the minimum, the main's
+        // server can't be below it.
+        if page.servers.last().is_some_and(|sv| sv.playing >= min as u64) {
+            return;
+        }
+        match page.next {
+            Some(n) => cursor = Some(n),
+            None => return,
+        }
+    }
+    let Some(playing) = playing.filter(|p| *p < min as u64) else { return };
+    let _ = app.emit(
+        "toast",
+        format!("Server down to {playing} players, hopping {} client(s)", group.len()),
+    );
+    if let Err(err) = hop_group(app, state, group).await {
+        let _ = app.emit("toast", format!("Auto-hop failed: {err}"));
+    }
 }
 
 /// Marks the focused client as active while the user is giving input, and
@@ -1030,6 +1134,15 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
             tick += 1;
             update_presence(&state);
             check_idle(&app, &state);
+            if tick.is_multiple_of(2) {
+                let st = state.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || apply_mutes(&st)).await;
+            }
+            // Every 90 s: auto-hop off an emptying server.
+            if tick.is_multiple_of(30) {
+                let (a, st) = (app.clone(), state.clone());
+                tauri::async_runtime::spawn(async move { check_auto_hop(&a, &st).await });
+            }
             // Every 30 s: refresh the main account's server for Discord.
             if tick % 10 == 1 {
                 let main = state.main_id();
@@ -1214,6 +1327,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -1283,6 +1398,8 @@ pub fn run() {
             instance_kill,
             instances_kill_all,
             instance_set_rejoin,
+            instance_set_muted,
+            tile_windows,
             instance_focus,
             server_hop,
             settings_get,

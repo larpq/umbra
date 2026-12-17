@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText, accountName, type Account, type Instance, type Settings, type Target } from "./api";
 import { AppCtx, Avatar, Icon, useApp, type Route } from "./ui";
+import { UpdateBanner } from "./updater";
 import { Dock } from "./dock";
 import Home from "./pages/Home";
 import Discover from "./pages/Discover";
@@ -207,6 +208,8 @@ export default function App() {
           }}
         />
       </div>
+
+      <UpdateBanner enabled={settings?.auto_update ?? false} />
 
       <div className="toasts">
         {toasts.map((t) => (

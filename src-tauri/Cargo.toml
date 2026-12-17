@@ -1,6 +1,6 @@
 [package]
 name = "umbra"
-version = "0.1.0"
+version = "0.5.0"
 description = "A minimal, fast launcher for Roblox on Windows"
 edition = "2021"
 
@@ -30,6 +30,13 @@ tauri-plugin-notification = "2"
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 winreg = "0.55"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Security",
@@ -44,6 +51,10 @@ windows-sys = { version = "0.59", features = [
 
 [target.'cfg(not(windows))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-process = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 
 [profile.release]
 codegen-units = 1

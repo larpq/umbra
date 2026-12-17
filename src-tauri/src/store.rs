@@ -51,11 +51,19 @@ pub struct Settings {
     /// efficiency mode, trimmed memory, and a low frame rate and quality.
     pub low_power_alts: bool,
     pub alt_fps: u32,
+    /// Alts start muted (per-client, through Windows' volume mixer).
+    pub mute_alts: bool,
+    /// Moves the group to a busier server when the main's server drops
+    /// below this many players.
+    pub auto_hop: bool,
+    pub auto_hop_min_players: u32,
 
     // Reminders, tray and appearance
     pub idle_reminder: bool,
     pub idle_minutes: u32,
     pub close_to_tray: bool,
+    /// Check GitHub Releases for a new version on startup.
+    pub auto_update: bool,
     /// "mono" | "ice" | "violet" | "rose" | "mint" | "amber"
     pub accent: String,
     pub glass: bool,
@@ -96,9 +104,13 @@ impl Default for Settings {
             follow_main: true,
             low_power_alts: false,
             alt_fps: 30,
+            mute_alts: false,
+            auto_hop: false,
+            auto_hop_min_players: 6,
             idle_reminder: true,
             idle_minutes: 15,
             close_to_tray: false,
+            auto_update: true,
             accent: "mono".into(),
             glass: true,
             animations: true,

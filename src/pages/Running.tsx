@@ -34,6 +34,15 @@ export default function Running({ instances }: { instances: Instance[] }) {
     }
   };
 
+  const tile = async (mainFocus: boolean) => {
+    try {
+      const n = await api.tile(mainFocus);
+      toast(`Arranged ${n} window${n > 1 ? "s" : ""}`, "good");
+    } catch (e) {
+      toast(errText(e), "bad");
+    }
+  };
+
   const idleLimit = (settings?.idle_minutes ?? 15) * 60;
 
   return (
@@ -44,9 +53,21 @@ export default function Running({ instances }: { instances: Instance[] }) {
           <div className="sub">{instances.length ? `${instances.length} Roblox client${instances.length > 1 ? "s" : ""} open` : "No clients open"}</div>
         </div>
         {instances.length > 0 && (
-          <button className="btn danger" onClick={() => api.killAll()}>
-            <Icon name="x" /> Close all
-          </button>
+          <div className="flex" style={{ gap: 8 }}>
+            {instances.length > 1 && (
+              <>
+                <button className="btn" onClick={() => tile(false)} title="Arrange every client in an even grid">
+                  <Icon name="grid" /> Tile
+                </button>
+                <button className="btn" onClick={() => tile(true)} title="Main account large on the left, alts stacked on the right">
+                  <Icon name="focusGrid" /> Main focus
+                </button>
+              </>
+            )}
+            <button className="btn danger" onClick={() => api.killAll()}>
+              <Icon name="x" /> Close all
+            </button>
+          </div>
         )}
       </div>
 
@@ -86,12 +107,21 @@ export default function Running({ instances }: { instances: Instance[] }) {
                           {i.username}
                           {a?.is_main && <span className="main-tag">Main</span>}
                           {i.low_power && <span className="badge">Low power</span>}
+                          {i.muted && <span className="badge">Muted</span>}
                         </div>
                         <div className="hint flex" style={{ gap: 6 }}>
                           <span className={"dot" + (warn ? " warn" : idle < 60 ? " good" : "")} />
                           {idle < 60 ? "Active" : `Idle ${dur(idle)}`} · up {dur(Math.floor(Date.now() / 1000 - i.started_at))}
                         </div>
                       </div>
+                      <button
+                        className="btn sm ghost icon-only"
+                        onClick={() => api.setMuted(i.pid, !i.muted)}
+                        title={i.muted ? "Unmute this client" : "Mute this client"}
+                        aria-label={i.muted ? "Unmute" : "Mute"}
+                      >
+                        <Icon name={i.muted ? "mute" : "sound"} />
+                      </button>
                       <button className="btn sm ghost" onClick={() => api.focus(i.pid)} title="Bring this client's window to the front">
                         Focus
                       </button>
