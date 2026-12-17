@@ -28,6 +28,18 @@ jobs:
 
       - run: npm ci
 
+      # A new version number in tauri.conf.json on main publishes a release.
+      - name: Is this a new version?
+        id: ver
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
       - name: Build installer
         shell: bash
         run: |
@@ -42,12 +54,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
 
       - name: Write update manifest
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.ver.outputs.new == 'true'
         shell: pwsh
         run: |
           $exe = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $sig = Get-Content "$($exe.FullName).sig" -Raw
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
           $asset = $exe.Name -replace ' ', '.'
           @{
             version = $tag.TrimStart('v')
@@ -69,10 +81,13 @@ jobs:
             src-tauri/target/release/umbra.exe
           if-no-files-found: error
 
-      - name: Publish release for version tags
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release
+        if: steps.ver.outputs.new == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Umbra ${{ steps.ver.outputs.tag }}
           draft: false
           generate_release_notes: true
           files: |
