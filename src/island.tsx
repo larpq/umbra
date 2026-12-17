@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { Icon } from "./ui";
 
-type Stats = { total: number; active: number; cpu: number; ram: number };
+type Stats = { total: number; active: number; cpu: number; ram: number; throttle: boolean };
 
 const ACTIONS = [
   { id: "tile", icon: "grid", label: "Tile" },
@@ -37,7 +37,7 @@ export default function Island() {
   useEffect(() => {
     if (!open) return;
     const load = () =>
-      api.islandStats().then(([total, active, cpu, ram]) => setStats({ total, active, cpu, ram })).catch(() => {});
+      api.islandStats().then(([total, active, cpu, ram, throttle]) => setStats({ total, active, cpu, ram, throttle })).catch(() => {});
     load();
     const t = setInterval(load, 2000);
     return () => clearInterval(t);
@@ -75,6 +75,14 @@ export default function Island() {
             </span>
           </div>
           <div className="island-page">
+            <button
+              className={"island-btn" + (stats?.throttle ? " on" : "")}
+              title={stats?.throttle ? "Alt throttle is on" : "Alt throttle is off"}
+              aria-label="Alt throttle"
+              onClick={() => api.throttleToggle().then((t) => setStats((c) => (c ? { ...c, throttle: t } : c)))}
+            >
+              <Icon name="bolt" size={17} />
+            </button>
             {ACTIONS.map((a) => (
               <button key={a.id} className={"island-btn" + (busy === a.id ? " busy" : "")} title={a.label} aria-label={a.label} onClick={() => run(a.id)}>
                 <Icon name={a.icon} size={17} />

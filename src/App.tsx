@@ -43,6 +43,11 @@ export default function App() {
 
   useEffect(() => {
     api.settings().then(setSettings);
+    // The island can change settings (alt throttle) from its own window.
+    const un = listen("settings-changed", () => api.settings().then(setSettings));
+    return () => {
+      un.then((f) => f());
+    };
   }, []);
 
   // Appearance settings become classes on <html> so CSS and fx.ts follow them.

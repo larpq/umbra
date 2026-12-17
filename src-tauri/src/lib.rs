@@ -1298,12 +1298,29 @@ async fn webhook_test(app: AppHandle, state: S<'_>) -> Res<()> {
 }
 
 #[tauri::command]
-fn island_stats(state: S<'_>) -> (usize, usize, f32, u64) {
+fn island_stats(state: S<'_>) -> (usize, usize, f32, u64, bool) {
+    let throttle = state.store.read(|d| d.settings.alt_throttle);
     let list = state.instances.lock().unwrap();
     let active = list.iter().filter(|i| i.in_server != Some(false)).count();
     let cpu = list.iter().map(|i| i.cpu).sum();
     let ram = list.iter().map(|i| i.ram_mb).sum();
-    (list.len(), active, cpu, ram)
+    (list.len(), active, cpu, ram, throttle)
+}
+
+/// Flips the live alt CPU cap. The next upkeep tick (about 3 seconds) applies
+/// or lifts it; the main window's settings page is told to reload.
+#[tauri::command]
+fn throttle_toggle(app: AppHandle, state: S<'_>) -> Res<bool> {
+    let mut on = false;
+    state
+        .store
+        .write(|d| {
+            d.settings.alt_throttle = !d.settings.alt_throttle;
+            on = d.settings.alt_throttle;
+        })
+        .map_err(e)?;
+    let _ = app.emit("settings-changed", ());
+    Ok(on)
 }
 
 #[tauri::command]
@@ -1618,6 +1635,16 @@ fn client_upkeep(state: &AppState) {
     static SYS: Mutex<Option<System>> = Mutex::new(None);
     let (throttle_on, pct) = state.store.read(|d| (d.settings.alt_throttle, d.settings.alt_throttle_pct));
     let main = state.main_id();
+    // Roblox needs its full CPU while it starts and loads in, so a client is
+    // only capped once it's in a server and has been running for a minute.
+    let settled: std::collections::HashSet<u32> = state
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|i| i.in_server == Some(true) && now().saturating_sub(i.started_at) >= 60)
+        .map(|i| i.pid)
+        .collect();
     let list: Vec<(u32, u64, String)> =
         state.instances.lock().unwrap().iter().map(|i| (i.pid, i.user_id, i.username.clone())).collect();
     if list.is_empty() {
@@ -1640,7 +1667,7 @@ fn client_upkeep(state: &AppState) {
         winextra::watch_exit(*pid);
         winextra::set_title(*pid, &format!("Roblox · {name}"));
         let alt = main.is_some() && main != Some(*user);
-        winextra::throttle(*pid, (throttle_on && alt).then_some(pct.clamp(1, 100)));
+        winextra::throttle(*pid, (throttle_on && alt && settled.contains(pid)).then_some(pct.clamp(1, 100)));
     }
     drop(guard);
     for i in state.instances.lock().unwrap().iter_mut() {
@@ -2271,6 +2298,7 @@ pub fn run() {
             clients_show,
             webhook_test,
             island_stats,
+            throttle_toggle,
             island_action,
             presence_list,
             clients_trim,

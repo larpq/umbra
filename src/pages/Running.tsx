@@ -4,7 +4,7 @@ import { api, errText, type Instance, type Presence, type Target } from "../api"
 import { Avatar, Icon, Spinner, Toggle, useApp } from "../ui";
 
 export default function Running({ instances }: { instances: Instance[] }) {
-  const { accounts, go, toast, settings, play } = useApp();
+  const { accounts, go, toast, settings, play, updateSettings } = useApp();
   const [presence, setPresence] = useState<Record<string, Presence>>({});
   useEffect(() => {
     api.presence().then(setPresence).catch(() => {});
@@ -98,6 +98,13 @@ export default function Running({ instances }: { instances: Instance[] }) {
         </button>
         <button className="btn sm" onClick={() => run("focus", () => api.tile(true), (n) => `Arranged ${n}`)} title="Main large on the left, alts stacked on the right">
           <Icon name="focusGrid" /> Main focus
+        </button>
+        <button
+          className={"btn sm" + (settings?.alt_throttle ? " primary" : "")}
+          onClick={() => settings && updateSettings({ alt_throttle: !settings.alt_throttle })}
+          title={`Caps each alt at ${settings?.alt_throttle_pct ?? 3}% CPU once it has loaded into a server. Clients still launching get full speed.`}
+        >
+          <Icon name="bolt" /> Throttle alts {settings?.alt_throttle ? "on" : "off"}
         </button>
       </div>
 

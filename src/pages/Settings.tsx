@@ -218,7 +218,7 @@ export default function SettingsPage() {
             <option value="focus">Main focus</option>
           </select>
         </Row>
-        <Row label="Throttle alts live" help="Caps how much CPU each alt may use, through Windows, while it runs. Roblox only reads its frame rate cap at launch, so this is how alts get lighter mid-game. The main is never throttled.">
+        <Row label="Throttle alts live" help="Caps how much CPU each alt may use, through Windows. A client is only capped once it's in a server and has run for a minute, so launches load at full speed. Also a quick toggle on the Running page and the island. The main is never throttled.">
           <Toggle on={s.alt_throttle} onChange={(v) => update({ alt_throttle: v })} />
         </Row>
         {s.alt_throttle && (
