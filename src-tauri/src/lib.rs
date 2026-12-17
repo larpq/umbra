@@ -12,6 +12,7 @@ use launch::Target;
 use roblox::Api;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use store::{now, Account, GameRef, Settings, Store};
@@ -57,6 +58,9 @@ pub struct Instance {
 }
 
 pub struct AppState {
+    /// Launch queues running right now, and a request to stop them.
+    launches: AtomicUsize,
+    cancel_launch: AtomicBool,
     store: Store,
     api: Api,
     instances: Mutex<Vec<Instance>>,
@@ -862,6 +866,47 @@ async fn launch(app: AppHandle, state: S<'_>, user_ids: Vec<u64>, target: Target
 }
 
 async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, target: Target) -> Res<LaunchReport> {
+    if state.launches.fetch_add(1, Ordering::SeqCst) == 0 {
+        state.cancel_launch.store(false, Ordering::SeqCst);
+    }
+    let _ = app.emit("launching", true);
+    let r = run_launch_inner(app, state, user_ids, target).await;
+    if state.launches.fetch_sub(1, Ordering::SeqCst) == 1 {
+        state.cancel_launch.store(false, Ordering::SeqCst);
+        let _ = app.emit("launching", false);
+    }
+    r
+}
+
+fn cancelled(state: &AppState) -> bool {
+    state.cancel_launch.load(Ordering::SeqCst)
+}
+
+/// Sleeps, waking early (returning false) if the launch is cancelled.
+async fn wait_or_cancel(state: &AppState, d: Duration) -> bool {
+    let end = std::time::Instant::now() + d;
+    while std::time::Instant::now() < end {
+        if cancelled(state) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200).min(end - std::time::Instant::now())).await;
+    }
+    !cancelled(state)
+}
+
+/// Stops every launch queue before its next account. Clients that already
+/// started keep running.
+#[tauri::command]
+fn launch_cancel(app: AppHandle, state: S<'_>) -> bool {
+    if state.launches.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    state.cancel_launch.store(true, Ordering::SeqCst);
+    let _ = app.emit("toast", "Cancelling launch…");
+    true
+}
+
+async fn run_launch_inner(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, target: Target) -> Res<LaunchReport> {
     let app = app.clone();
     let state = state.clone();
     if user_ids.is_empty() {
@@ -894,8 +939,13 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
     let total = order.len();
     let mut results = Vec::new();
     let mut next_target = target.clone();
+    let mut stopped = false;
     for (i, id) in order.iter().enumerate() {
         let is_main = Some(*id) == main;
+        if cancelled(&state) {
+            stopped = true;
+            break;
+        }
         if i == 1 && together {
             let _ = app.emit("toast", "Waiting for the first client to load in…");
             match wait_for_server(&state, order[0], &target).await {
@@ -904,16 +954,30 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
                     let _ = app.emit("toast", "Couldn't see the first client's server, so the rest are joining the game normally");
                 }
             }
-        } else if i > 0 && !(is_main && switch_for_main) {
-            tokio::time::sleep(Duration::from_millis(delay.clamp(1000, 60_000))).await;
+        } else if i > 0
+            && !(is_main && switch_for_main)
+            && !wait_or_cancel(&state, Duration::from_millis(delay.clamp(1000, 60_000))).await
+        {
+            stopped = true;
+            break;
         }
         if is_main && switch_for_main {
             // Let the last alt read the alt frame rate, switch to the main's,
             // and give the file a moment before the main starts.
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            if !wait_or_cancel(&state, Duration::from_secs(5)).await {
+                stopped = true;
+                break;
+            }
             let (alt_fps, fps_cap) = state.store.read(|d| (d.settings.alt_fps, d.settings.fps_cap));
             apply_basic_for(&state, false, alt_fps, fps_cap);
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            if !wait_or_cancel(&state, Duration::from_secs(5)).await {
+                stopped = true;
+                break;
+            }
+        }
+        if cancelled(&state) {
+            stopped = true;
+            break;
         }
         let t = if i == 0 { &target } else { &next_target };
         let r = launch_one(&app, &state, *id, t, auto_rejoin).await;
@@ -933,7 +997,11 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
         }
     }
     let ok = results.iter().filter(|r| r.ok).count();
-    if ok > 0 {
+    if stopped {
+        warning = Some(format!("Launch cancelled. {ok} of {total} started; those keep running."));
+        let _ = app.emit("launch-progress", (total, total));
+    }
+    if ok > 0 && !stopped {
         let game = match target.place_id() {
             Some(p) => state.api.game_detail(p).await.map(|g| g.name).unwrap_or_default(),
             None => String::new(),
@@ -947,8 +1015,13 @@ async fn run_launch(app: &AppHandle, state: &Arc<AppState>, user_ids: Vec<u64>, 
 /// target that joins that exact server.
 async fn wait_for_server(state: &AppState, main: u64, target: &Target) -> Option<Target> {
     let cookie = state.cookie(main).ok()?;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    if !wait_or_cancel(state, Duration::from_secs(6)).await {
+        return None;
+    }
     for _ in 0..40 {
+        if cancelled(state) {
+            return None;
+        }
         if let Some((place, job)) = state.api.in_game(main, &cookie).await {
             let matches = match target.place_id() {
                 Some(p) => p == place || target_universe_match(state, p, place).await,
@@ -1298,13 +1371,14 @@ async fn webhook_test(app: AppHandle, state: S<'_>) -> Res<()> {
 }
 
 #[tauri::command]
-fn island_stats(state: S<'_>) -> (usize, usize, f32, u64, bool) {
+fn island_stats(state: S<'_>) -> (usize, usize, f32, u64, bool, bool) {
+    let launching = state.launches.load(Ordering::SeqCst) > 0;
     let throttle = state.store.read(|d| d.settings.alt_throttle);
     let list = state.instances.lock().unwrap();
     let active = list.iter().filter(|i| i.in_server != Some(false)).count();
     let cpu = list.iter().map(|i| i.cpu).sum();
     let ram = list.iter().map(|i| i.ram_mb).sum();
-    (list.len(), active, cpu, ram, throttle)
+    (list.len(), active, cpu, ram, throttle, launching)
 }
 
 /// Flips the live alt CPU cap. The next upkeep tick (about 3 seconds) applies
@@ -2248,6 +2322,8 @@ pub fn run() {
                 launch_ids: Mutex::new(HashMap::new()),
                 arrange_due: Mutex::new(None),
                 island_until: Mutex::new(0),
+                launches: AtomicUsize::new(0),
+                cancel_launch: AtomicBool::new(false),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {
@@ -2299,6 +2375,7 @@ pub fn run() {
             webhook_test,
             island_stats,
             throttle_toggle,
+            launch_cancel,
             island_action,
             presence_list,
             clients_trim,

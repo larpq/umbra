@@ -40,6 +40,19 @@ export default function App() {
   const [multi, setMulti] = useState(false);
   const [ambient, setAmbient] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [queue, setQueue] = useState<{ done: number; total: number } | null>(null);
+
+  // Any launch queue (yours, a rejoin, a server hop) shows a bar with Cancel.
+  useEffect(() => {
+    const a = listen<boolean>("launching", (e) => setQueue(e.payload ? { done: 0, total: 0 } : null));
+    const b = listen<[number, number]>("launch-progress", (e) =>
+      setQueue((q) => (q ? { done: e.payload[0], total: e.payload[1] } : q)),
+    );
+    return () => {
+      a.then((f) => f());
+      b.then((f) => f());
+    };
+  }, []);
 
   useEffect(() => {
     api.settings().then(setSettings);
@@ -218,6 +231,15 @@ export default function App() {
 
       <UpdateBanner enabled={settings?.auto_update ?? false} />
 
+      {queue && (
+        <div className="launch-bar">
+          <span className="spin-dot" />
+          {queue.total ? `Launching ${Math.min(queue.done + 1, queue.total)} of ${queue.total}` : "Launching…"}
+          <button className="btn sm danger" onClick={() => api.cancelLaunch()}>
+            <Icon name="x" /> Cancel
+          </button>
+        </div>
+      )}
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={"toast glass " + t.kind}>

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { Icon } from "./ui";
 
-type Stats = { total: number; active: number; cpu: number; ram: number; throttle: boolean };
+type Stats = { total: number; active: number; cpu: number; ram: number; throttle: boolean; launching: boolean };
 
 const ACTIONS = [
   { id: "tile", icon: "grid", label: "Tile" },
@@ -37,9 +37,9 @@ export default function Island() {
   useEffect(() => {
     if (!open) return;
     const load = () =>
-      api.islandStats().then(([total, active, cpu, ram, throttle]) => setStats({ total, active, cpu, ram, throttle })).catch(() => {});
+      api.islandStats().then(([total, active, cpu, ram, throttle, launching]) => setStats({ total, active, cpu, ram, throttle, launching })).catch(() => {});
     load();
-    const t = setInterval(load, 2000);
+    const t = setInterval(load, 1000);
     return () => clearInterval(t);
   }, [open]);
 
@@ -73,6 +73,7 @@ export default function Island() {
             <span className="island-dim">
               {stats ? `${stats.cpu.toFixed(0)}% cpu · ${(stats.ram / 1024).toFixed(1)} GB` : "…"}
             </span>
+            {stats?.launching && <CancelBtn />}
           </div>
           <div className="island-page">
             <button
@@ -83,6 +84,7 @@ export default function Island() {
             >
               <Icon name="bolt" size={17} />
             </button>
+            {stats?.launching && <CancelBtn />}
             {ACTIONS.map((a) => (
               <button key={a.id} className={"island-btn" + (busy === a.id ? " busy" : "")} title={a.label} aria-label={a.label} onClick={() => run(a.id)}>
                 <Icon name={a.icon} size={17} />
@@ -98,5 +100,13 @@ export default function Island() {
         </div>
       )}
     </div>
+  );
+}
+
+function CancelBtn() {
+  return (
+    <button className="island-btn cancel" title="Cancel launch" aria-label="Cancel launch" onClick={() => api.cancelLaunch()}>
+      <Icon name="x" size={17} />
+    </button>
   );
 }

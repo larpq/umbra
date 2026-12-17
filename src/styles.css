@@ -339,7 +339,7 @@ select.input option { background: #111; }
 html.island-root, html.island-root body, html.island-root #root { background: transparent !important; overflow: hidden; }
 html.island-root body { margin: 0; display: flex; justify-content: center; align-items: flex-start; height: 100vh; user-select: none; }
 .island {
-  position: relative; margin-top: 6px; width: 330px; height: 46px; border-radius: 23px;
+  position: relative; margin-top: 6px; width: max-content; min-width: 330px; height: 46px; border-radius: 23px;
   background: #000; border: 1px solid rgba(255, 255, 255, .09);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(255, 255, 255, .06);
   color: #eaeaea; font-size: 13px; overflow: hidden;
@@ -365,3 +365,16 @@ html.island-root body { margin: 0; display: flex; justify-content: center; align
 .island-pager { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 4px; }
 .island-pager i { width: 4px; height: 4px; border-radius: 50%; background: rgba(255, 255, 255, .2); }
 .island-pager i.on { background: rgba(255, 255, 255, .75); }
+
+/* ── Launch queue bar with Cancel ──────────────────────────────────── */
+.launch-bar {
+  position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%); z-index: 60;
+  display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 16px; border-radius: 999px;
+  background: rgba(0, 0, 0, .82); border: 1px solid rgba(255, 255, 255, .1); backdrop-filter: blur(18px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .5); font-size: 13px; animation: pop .35s var(--spring, ease);
+}
+.spin-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); box-shadow: 0 0 10px var(--good); animation: pulse 1.1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; transform: scale(.8); } }
+.island-btn.cancel { color: var(--bad); }
+.island-btn.cancel:hover { background: rgba(255, 107, 107, .18); color: var(--bad); }
+.island-page .island-btn.cancel { margin-left: 10px; }
