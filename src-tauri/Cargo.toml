@@ -1,6 +1,6 @@
 [package]
 name = "umbra"
-version = "0.6.3"
+version = "0.6.4"
 description = "A minimal, fast launcher for Roblox on Windows"
 edition = "2021"
 

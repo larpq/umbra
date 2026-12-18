@@ -61,6 +61,8 @@ pub struct AppState {
     /// Launch queues running right now, and a request to stop them.
     launches: AtomicUsize,
     cancel_launch: AtomicBool,
+    /// Alerts waiting for the next batched send: (kind, title, detail).
+    alerts: Mutex<Vec<(String, String, String)>>,
     store: Store,
     api: Api,
     instances: Mutex<Vec<Instance>>,
@@ -1309,41 +1311,118 @@ fn fps_cap_for(state: &AppState, low_power: bool) -> u32 {
 
 const LOGO: &str = "https://raw.githubusercontent.com/larpq/umbra/main/src-tauri/icons/128x128@2x.png";
 
-/// Tells the user something happened: the island, a sound for problems, and
-/// the Discord webhook when it's set up for this kind of event.
-/// `kind`: "kick" | "crash" | "rejoin" | "launch" | "test".
+/// Tells the user something happened: the island right away, and a sound and
+/// the Discord webhook through `flush_alerts`, which batches events.
+/// `kind`: "kick" | "crash" | "closed" | "rejoin" | "launch" | "test".
 async fn notify(app: &AppHandle, state: &AppState, kind: &str, title: &str, detail: &str) -> Res<()> {
-    let s = state.store.read(|d| d.settings.clone());
-    let problem = kind == "kick" || kind == "crash";
     let _ = app.emit("island-event", format!("{title}{}{detail}", if detail.is_empty() { "" } else { " · " }));
     *state.island_until.lock().unwrap() = now() + 5;
-    if problem && s.kick_sound {
+    if kind == "test" {
+        return post_alerts(state, vec![(kind.into(), title.into(), detail.into())]).await;
+    }
+    state.alerts.lock().unwrap().push((kind.into(), title.into(), detail.into()));
+    Ok(())
+}
+
+/// Every few seconds, sends what `notify` queued as one message: one beep and
+/// one mention for any number of clients, so a server shutdown that drops ten
+/// alts at once is a single alert.
+async fn flush_alerts(state: &AppState) {
+    static FIRST: Mutex<u64> = Mutex::new(0);
+    static LAST_POST: Mutex<u64> = Mutex::new(0);
+    let t = now();
+    let batch = {
+        let mut q = state.alerts.lock().unwrap();
+        let mut first = FIRST.lock().unwrap();
+        if q.is_empty() {
+            *first = 0;
+            return;
+        }
+        if *first == 0 {
+            *first = t;
+        }
+        // Wait a few seconds for the rest of a burst, and post at most twice
+        // a minute.
+        if t - *first < 8 || t - *LAST_POST.lock().unwrap() < 30 {
+            return;
+        }
+        *first = 0;
+        std::mem::take(&mut *q)
+    };
+    *LAST_POST.lock().unwrap() = t;
+    let _ = post_alerts(state, batch).await;
+}
+
+async fn post_alerts(state: &AppState, batch: Vec<(String, String, String)>) -> Res<()> {
+    let s = state.store.read(|d| d.settings.clone());
+    let is_problem = |k: &str| k == "kick" || k == "crash" || k == "closed";
+    let pings = |k: &str| k == "kick" || k == "crash" || k == "test";
+    if s.kick_sound && batch.iter().any(|(k, _, _)| is_problem(k)) {
         winextra::beep();
     }
-    let wanted = problem || kind == "test" || (kind == "rejoin" && s.notify_rejoin) || (kind == "launch" && s.notify_launch);
+    let wanted: Vec<_> = batch
+        .into_iter()
+        .filter(|(k, _, _)| {
+            is_problem(k) || k == "test" || (k == "rejoin" && s.notify_rejoin) || (k == "launch" && s.notify_launch)
+        })
+        .collect();
     let url = s.webhook_url.trim();
-    if !wanted || url.is_empty() {
+    if wanted.is_empty() || url.is_empty() {
         return Ok(());
     }
     let id = s.discord_user_id.trim();
-    let mention = if (problem || kind == "test") && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
-        format!("<@{id}>")
-    } else {
-        String::new()
-    };
-    let color = match kind {
+    let ping = wanted.iter().any(|(k, _, _)| pings(k)) && !id.is_empty() && id.chars().all(|c| c.is_ascii_digit());
+    let mention = if ping { format!("<@{id}>") } else { String::new() };
+    let color_of = |k: &str| match k {
         "kick" | "crash" => 0xff6b6b,
-        "rejoin" => 0xfbbf24,
+        "closed" | "rejoin" => 0xfbbf24,
         _ => 0x34d399,
+    };
+    let color = wanted.iter().map(|(k, _, _)| color_of(k)).find(|c| *c == 0xff6b6b).unwrap_or_else(|| color_of(&wanted[0].0));
+    let (title, desc) = if wanted.len() == 1 {
+        (wanted[0].1.clone(), wanted[0].2.clone())
+    } else {
+        let count = |k: &str| wanted.iter().filter(|(x, _, _)| x == k).count();
+        let mut parts = Vec::new();
+        for (k, word) in [("crash", "crashed"), ("kick", "kicked"), ("closed", "closed"), ("rejoin", "rejoined"), ("launch", "launches")] {
+            let n = count(k);
+            if n > 0 {
+                parts.push(format!("{n} {word}"));
+            }
+        }
+        let mut lines = String::new();
+        for (_, t, d) in &wanted {
+            let line = format!("**{t}** · {d}\n");
+            if lines.len() + line.len() > 3900 {
+                lines.push('…');
+                break;
+            }
+            lines.push_str(&line);
+        }
+        (parts.join(", "), lines)
     };
     let body = serde_json::json!({
         "username": "Umbra",
         "avatar_url": LOGO,
         "content": mention,
-        "allowed_mentions": { "users": if mention.is_empty() { vec![] } else { vec![id.to_string()] } },
-        "embeds": [{ "title": title, "description": detail, "color": color, "timestamp": chrono_now() }],
+        "allowed_mentions": { "users": if ping { vec![id.to_string()] } else { vec![] } },
+        "embeds": [{ "title": title, "description": desc, "color": color, "timestamp": chrono_now() }],
     });
     state.api.post_webhook(url, &body).await.map_err(e)
+}
+
+/// Readable text for a Windows crash code.
+fn crash_text(c: u32) -> String {
+    let name = match c {
+        0xC000_0005 => "access violation",
+        0xC000_0409 => "stack buffer overrun",
+        0xC000_0374 => "heap corruption",
+        0xC000_00FD => "stack overflow",
+        0xC000_0017 | 0xC000_012D => "out of memory",
+        0xC000_013A => "stopped with Ctrl+C",
+        _ => "crash",
+    };
+    format!("{name} ({c:#x})")
 }
 
 fn chrono_now() -> String {
@@ -2013,17 +2092,34 @@ fn start_watcher(app: AppHandle, state: Arc<AppState>) {
                 continue;
             }
             state.emit_instances(&app);
-            // A client that exits with an error code (and wasn't closed by
-            // Umbra, which forgets it first) crashed.
+            // Clients Umbra closes are removed from the list first, so these
+            // all closed on their own. Only a Windows exception code (like
+            // 0xC0000005) is a real crash; small codes such as 0xd are
+            // Roblox's own exits (server shut down, Leave pressed, update).
+            {
+                let st2 = state.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || st2.logs.lock().unwrap().refresh()).await;
+            }
             for inst in &dead {
                 let code = winextra::exit_code(inst.pid);
-                if inst.kicked.is_none() && code.is_some_and(|c| c != 0) {
-                    let detail = format!(
-                        "exit code {:#x}{}",
-                        code.unwrap_or(0),
-                        inst.place_name.as_ref().map(|g| format!(" in {g}")).unwrap_or_default()
-                    );
-                    let _ = notify(&app, &state, "crash", &format!("{} crashed", inst.username), &detail).await;
+                if inst.kicked.is_some() {
+                    continue;
+                }
+                let game = inst.place_name.as_ref().map(|g| format!(" in {g}")).unwrap_or_default();
+                let reason = state.logs.lock().unwrap().reason_for(inst.user_id, inst.started_at);
+                match code {
+                    Some(c) if c >= 0xC000_0000 => {
+                        let detail = format!("{}{game}", crash_text(c));
+                        let _ = notify(&app, &state, "crash", &format!("{} crashed", inst.username), &detail).await;
+                    }
+                    Some(c) if c != 0 || reason.is_some() => {
+                        let why = match reason {
+                            Some(_) => rbxlogs::reason_text(reason),
+                            None => format!("Roblox exited (code {c})"),
+                        };
+                        let _ = notify(&app, &state, "closed", &format!("{} closed", inst.username), &format!("{why}{game}")).await;
+                    }
+                    _ => {}
                 }
             }
             for inst in dead.into_iter().filter(|i| i.auto_rejoin) {
@@ -2324,6 +2420,7 @@ pub fn run() {
                 island_until: Mutex::new(0),
                 launches: AtomicUsize::new(0),
                 cancel_launch: AtomicBool::new(false),
+                alerts: Mutex::new(Vec::new()),
             });
             // Grab the Roblox singleton early, before any client starts.
             if state.store.read(|d| d.settings.multi_instance) {
@@ -2333,6 +2430,15 @@ pub fn run() {
                 }
             }
             start_watcher(app.handle().clone(), state.clone());
+            {
+                let st = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        flush_alerts(&st).await;
+                    }
+                });
+            }
             setup_tray(app)?;
             app.manage(state.clone());
             if let Err(err) = setup_island(app.handle(), state) {
