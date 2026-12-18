@@ -155,7 +155,7 @@ export default function SettingsPage() {
         </Row>
         <Row label="Delay between accounts" help="Gap between launches when you play with several accounts.">
           <select className="input" value={s.launch_delay_ms} onChange={(e) => update({ launch_delay_ms: Number(e.target.value) })}>
-            {[2000, 4000, 6000, 10000, 15000].map((ms) => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
+            {[2000, 4000, 6000, 10000, 15000, 30000, 45000, 60000].map((ms) => <option key={ms} value={ms}>{ms / 1000} seconds</option>)}
           </select>
         </Row>
         <Row label="Join together" help="With several accounts, alts launch first and your main last. Once the first client is in a server, everyone after it joins that exact server.">
