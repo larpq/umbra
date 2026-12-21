@@ -2,6 +2,7 @@
 //! folder. Account cookies are stored only in encrypted form (see `secret`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,6 +21,57 @@ pub struct Account {
     pub last_used: Option<u64>,
     #[serde(default = "yes")]
     pub valid: bool,
+    /// Sign-ins for the other alt sets (one per VPN), by set id. Set 0, the
+    /// default, keeps using `cookie` and `valid` above.
+    #[serde(default)]
+    pub sessions: HashMap<u32, Session>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Session {
+    /// Encrypted cookie, like `Account::cookie`.
+    pub cookie: String,
+    pub valid: bool,
+}
+
+/// A named group of sign-ins, for example one per VPN location, so each
+/// account keeps a separate session for each network it's used from.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct AltSet {
+    pub id: u32,
+    pub name: String,
+}
+
+impl Account {
+    pub fn cookie_in(&self, set: u32) -> Option<&str> {
+        if set == 0 {
+            Some(self.cookie.as_str()).filter(|c| !c.is_empty())
+        } else {
+            self.sessions.get(&set).map(|s| s.cookie.as_str())
+        }
+    }
+    pub fn valid_in(&self, set: u32) -> bool {
+        if set == 0 {
+            self.valid && !self.cookie.is_empty()
+        } else {
+            self.sessions.get(&set).is_some_and(|s| s.valid)
+        }
+    }
+    pub fn set_cookie(&mut self, set: u32, enc: String) {
+        if set == 0 {
+            self.cookie = enc;
+            self.valid = true;
+        } else {
+            self.sessions.insert(set, Session { cookie: enc, valid: true });
+        }
+    }
+    pub fn set_valid(&mut self, set: u32, valid: bool) {
+        if set == 0 {
+            self.valid = valid;
+        } else if let Some(s) = self.sessions.get_mut(&set) {
+            s.valid = valid;
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -183,6 +235,9 @@ pub struct Data {
     /// Roblox's own frame rate cap and quality from before low-power alts
     /// changed them, restored before the main account launches.
     pub basic_restore: Option<(Option<i64>, Option<i64>)>,
+    /// Extra alt sets; set 0 ("Default") always exists and isn't listed.
+    pub sets: Vec<AltSet>,
+    pub active_set: u32,
     pub favorites: Vec<GameRef>,
     pub recents: Vec<GameRef>,
     pub settings: Settings,

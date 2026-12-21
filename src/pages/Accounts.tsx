@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, accountName, errText, type Account, type Friend } from "../api";
+import { api, accountName, errText, type Account, type Friend, type SetsView } from "../api";
 import { Avatar, Icon, Spinner, useApp } from "../ui";
 
 export default function Accounts() {
@@ -11,6 +11,34 @@ export default function Accounts() {
   const [friendsOf, setFriendsOf] = useState<Account | null>(null);
   const [befriendOpen, setBefriendOpen] = useState(false);
   const [befriending, setBefriending] = useState(false);
+
+  const [sets, setSets] = useState<SetsView | null>(null);
+  const [naming, setNaming] = useState<null | { id: number | null; name: string }>(null);
+  useEffect(() => {
+    api.sets().then(setSets).catch(() => {});
+  }, []);
+  const active = sets?.sets.find((x) => x.id === sets.active);
+
+  const setAction = async (f: () => Promise<SetsView>, msg?: string) => {
+    try {
+      setSets(await f());
+      await reloadAccounts();
+      if (msg) toast(msg, "good");
+    } catch (e) {
+      toast(errText(e), "bad");
+    }
+  };
+
+  const saveName = async () => {
+    if (!naming) return;
+    const name = naming.name.trim();
+    if (!name) return setNaming(null);
+    await setAction(
+      () => (naming.id == null ? api.createSet(name) : api.renameSet(naming.id, name)),
+      naming.id == null ? `Made "${name}". Connect that VPN, then sign in to each account here.` : undefined,
+    );
+    setNaming(null);
+  };
 
   const befriend = async () => {
     setBefriending(true);
@@ -74,6 +102,59 @@ export default function Accounts() {
             {busy ? <Spinner /> : <Icon name="plus" />} {busy ? "Waiting for sign-in…" : "Sign in"}
           </button>
         </div>
+      </div>
+
+      <div className="panel toolbar sets-bar">
+        <span className="toolbar-label" title="Each set keeps its own sign-in for every account, so switching VPNs doesn't expire them. Switch to the set that matches the VPN you're on.">
+          Alt set
+        </span>
+        <div className="seg">
+          {sets?.sets.map((x) => (
+            <button key={x.id} className={x.id === sets.active ? "on" : ""} onClick={() => x.id !== sets.active && setAction(() => api.switchSet(x.id), `Switched to ${x.name}`)}>
+              {x.name}
+            </button>
+          ))}
+        </div>
+        {naming ? (
+          <input
+            className="input"
+            autoFocus
+            style={{ width: 180 }}
+            placeholder="VPN location, like Germany"
+            value={naming.name}
+            onChange={(e) => setNaming({ ...naming, name: e.target.value })}
+            onBlur={saveName}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveName();
+              if (e.key === "Escape") setNaming(null);
+            }}
+          />
+        ) : (
+          <>
+            <button className="btn sm ghost" onClick={() => setNaming({ id: null, name: "" })}>
+              <Icon name="plus" /> New set
+            </button>
+            {active && active.id !== 0 && (
+              <>
+                <button className="btn sm ghost icon-only" title="Rename this set" onClick={() => setNaming({ id: active.id, name: active.name })}>
+                  <Icon name="edit" />
+                </button>
+                <button
+                  className="btn sm ghost icon-only"
+                  title="Delete this set and its sign-ins"
+                  onClick={() => setAction(() => api.deleteSet(active.id), `Deleted ${active.name}`)}
+                >
+                  <Icon name="trash" />
+                </button>
+              </>
+            )}
+          </>
+        )}
+        {sets && sets.sets.length > 1 && (
+          <span className="muted" style={{ marginLeft: "auto", fontSize: 12 }}>
+            {accounts.filter((a) => a.signed_in).length} of {accounts.length} signed in here
+          </span>
+        )}
       </div>
 
       {accounts.length === 0 ? (
@@ -196,7 +277,7 @@ function AccountRow(props: {
           <div className="title flex" style={{ gap: 8 }}>
             {accountName(a)}
             {a.is_main && <span className="main-tag">Main</span>}
-            {!a.valid && <span className="badge bad">Session expired</span>}
+            {!a.signed_in ? <span className="badge">Not signed in on this set</span> : !a.valid && <span className="badge bad">Session expired</span>}
           </div>
         )}
         <div className="hint">
@@ -204,7 +285,7 @@ function AccountRow(props: {
           {a.last_used ? ` · last played ${ago(a.last_used)}` : ""}
         </div>
       </div>
-      {!a.valid && <button className="btn sm" onClick={props.onSignInAgain}>Sign in again</button>}
+      {!a.valid && <button className="btn sm" onClick={props.onSignInAgain}>{a.signed_in ? "Sign in again" : "Sign in here"}</button>}
       {!a.is_main && (
         <button className="btn sm ghost" title="Your main account joins first, shows its recently played games and private servers"
           onClick={async () => { await api.setMain(a.user_id); reloadAccounts(); }}>

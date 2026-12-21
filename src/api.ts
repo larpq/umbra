@@ -8,9 +8,14 @@ export type Account = {
   added_at: number;
   last_used: number | null;
   valid: boolean;
+  /** Has a sign-in saved in the current alt set. */
+  signed_in: boolean;
   is_main: boolean;
   headshot: string | null;
 };
+
+export type AltSet = { id: number; name: string };
+export type SetsView = { active: number; sets: AltSet[] };
 
 export type GameCard = {
   universe_id: number;
@@ -208,6 +213,11 @@ export const api = {
   webhookTest: () => invoke<void>("webhook_test"),
   islandStats: () => invoke<[number, number, number, number, boolean, boolean]>("island_stats"),
   cancelLaunch: () => invoke<boolean>("launch_cancel"),
+  sets: () => invoke<SetsView>("sets_list"),
+  createSet: (name: string) => invoke<SetsView>("set_create", { name }),
+  switchSet: (id: number) => invoke<SetsView>("set_switch", { id }),
+  renameSet: (id: number, name: string) => invoke<SetsView>("set_rename", { id, name }),
+  deleteSet: (id: number) => invoke<SetsView>("set_delete", { id }),
   throttleToggle: () => invoke<boolean>("throttle_toggle"),
   islandAction: (action: "tile" | "focus" | "minimize" | "front" | "afk") => invoke<void>("island_action", { action }),
   presence: () => invoke<Record<string, Presence>>("presence_list"),

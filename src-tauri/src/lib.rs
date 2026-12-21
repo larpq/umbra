@@ -98,8 +98,13 @@ impl AppState {
     fn cookie(&self, user_id: u64) -> Res<String> {
         let enc = self
             .store
-            .read(|d| d.accounts.iter().find(|a| a.user_id == user_id).map(|a| a.cookie.clone()))
-            .ok_or("Account not found")?;
+            .read(|d| {
+                let a = d.accounts.iter().find(|a| a.user_id == user_id)?;
+                Some(a.cookie_in(d.active_set).map(str::to_string).ok_or_else(|| {
+                    format!("{} isn't signed in on this alt set yet", a.alias.clone().unwrap_or_else(|| a.username.clone()))
+                }))
+            })
+            .ok_or("Account not found")??;
         secret::decrypt(&enc).map_err(e)
     }
 
@@ -115,7 +120,7 @@ impl AppState {
     fn mark_valid(&self, user_id: u64, valid: bool) {
         let _ = self.store.write(|d| {
             if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user_id) {
-                a.valid = valid;
+                a.set_valid(d.active_set, valid);
             }
         });
     }
@@ -137,13 +142,15 @@ struct AccountView {
     added_at: u64,
     last_used: Option<u64>,
     valid: bool,
+    /// Has a sign-in in the current alt set at all.
+    signed_in: bool,
     is_main: bool,
     headshot: Option<String>,
 }
 
 #[tauri::command]
 async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
-    let accounts: Vec<Account> = state.store.read(|d| d.accounts.clone());
+    let (accounts, set): (Vec<Account>, u32) = state.store.read(|d| (d.accounts.clone(), d.active_set));
     let main = state.main_id();
     let missing: Vec<u64> = {
         let heads = state.heads.lock().unwrap();
@@ -161,6 +168,8 @@ async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
     Ok(accounts
         .into_iter()
         .map(|a| AccountView {
+            valid: a.valid_in(set),
+            signed_in: a.cookie_in(set).is_some(),
             headshot: heads.get(&a.user_id).cloned(),
             is_main: Some(a.user_id) == main,
             user_id: a.user_id,
@@ -169,7 +178,6 @@ async fn accounts_list(state: S<'_>) -> Res<Vec<AccountView>> {
             alias: a.alias,
             added_at: a.added_at,
             last_used: a.last_used,
-            valid: a.valid,
         })
         .collect())
 }
@@ -187,22 +195,25 @@ async fn save_cookie(state: &AppState, cookie: &str) -> Res<u64> {
     state
         .store
         .write(|d| {
+            let set = d.active_set;
             if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == user.id) {
-                a.cookie = enc;
+                a.set_cookie(set, enc);
                 a.username = user.name.clone();
                 a.display_name = user.display_name.clone();
-                a.valid = true;
             } else {
-                d.accounts.push(Account {
+                let mut a = Account {
                     user_id: user.id,
                     username: user.name.clone(),
                     display_name: user.display_name.clone(),
                     alias: None,
-                    cookie: enc,
+                    cookie: String::new(),
                     added_at: now(),
                     last_used: None,
-                    valid: true,
-                });
+                    valid: false,
+                    sessions: HashMap::new(),
+                };
+                a.set_cookie(set, enc);
+                d.accounts.push(a);
             }
         })
         .map_err(e)?;
@@ -267,8 +278,9 @@ async fn accounts_check(state: S<'_>) -> Res<()> {
         match state.api.authenticated_user(&cookie).await {
             Ok(u) if u.id == id => {
                 let _ = state.store.write(|d| {
+                    let set = d.active_set;
                     if let Some(a) = d.accounts.iter_mut().find(|a| a.user_id == id) {
-                        a.valid = true;
+                        a.set_valid(set, true);
                         a.username = u.name;
                         a.display_name = u.display_name;
                     }
@@ -281,6 +293,107 @@ async fn accounts_check(state: S<'_>) -> Res<()> {
     }
     state.heads.lock().unwrap().clear();
     Ok(())
+}
+
+#[derive(Serialize)]
+struct SetsView {
+    active: u32,
+    sets: Vec<store::AltSet>,
+}
+
+fn sets_view(d: &store::Data) -> SetsView {
+    let mut sets = vec![store::AltSet { id: 0, name: "Default".into() }];
+    sets.extend(d.sets.iter().cloned());
+    SetsView { active: d.active_set, sets }
+}
+
+#[tauri::command]
+fn sets_list(state: S<'_>) -> SetsView {
+    state.store.read(sets_view)
+}
+
+/// Makes a new, empty alt set and switches to it. Sign in again on the new
+/// network to fill it.
+#[tauri::command]
+fn set_create(app: AppHandle, state: S<'_>, name: String) -> Res<SetsView> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Give the set a name, like the VPN location".into());
+    }
+    let v = state
+        .store
+        .write(|d| {
+            let id = d.sets.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+            d.sets.push(store::AltSet { id, name });
+            d.active_set = id;
+            sets_view(d)
+        })
+        .map_err(e)?;
+    switched(&app, &state);
+    Ok(v)
+}
+
+#[tauri::command]
+fn set_switch(app: AppHandle, state: S<'_>, id: u32) -> Res<SetsView> {
+    let v = state
+        .store
+        .write(|d| {
+            if id == 0 || d.sets.iter().any(|s| s.id == id) {
+                d.active_set = id;
+            }
+            sets_view(d)
+        })
+        .map_err(e)?;
+    switched(&app, &state);
+    Ok(v)
+}
+
+#[tauri::command]
+fn set_rename(state: S<'_>, id: u32, name: String) -> Res<SetsView> {
+    let name = name.trim().to_string();
+    state
+        .store
+        .write(|d| {
+            if let Some(s) = d.sets.iter_mut().find(|s| s.id == id).filter(|_| !name.is_empty()) {
+                s.name = name;
+            }
+            sets_view(d)
+        })
+        .map_err(e)
+}
+
+/// Deletes an alt set and the sign-ins saved in it. The default set stays.
+#[tauri::command]
+fn set_delete(app: AppHandle, state: S<'_>, id: u32) -> Res<SetsView> {
+    if id == 0 {
+        return Err("The default set can't be deleted".into());
+    }
+    let v = state
+        .store
+        .write(|d| {
+            d.sets.retain(|s| s.id != id);
+            for a in &mut d.accounts {
+                a.sessions.remove(&id);
+            }
+            if d.active_set == id {
+                d.active_set = 0;
+            }
+            sets_view(d)
+        })
+        .map_err(e)?;
+    switched(&app, &state);
+    Ok(v)
+}
+
+/// After the active set changes: drop cached lookups made with the old
+/// sessions and tell every window.
+fn switched(app: &AppHandle, state: &AppState) {
+    state.presence.lock().unwrap().clear();
+    let name = state.store.read(|d| sets_view(d).sets.into_iter().find(|s| s.id == d.active_set).map(|s| s.name));
+    let _ = app.emit("set-changed", name.clone());
+    if let Some(n) = name {
+        let _ = app.emit("island-event", format!("Alt set: {n}"));
+    }
 }
 
 #[tauri::command]
@@ -301,7 +414,7 @@ async fn accounts_befriend(state: S<'_>) -> Res<BefriendReport> {
     let accs: Vec<(u64, String)> = state.store.read(|d| {
         d.accounts
             .iter()
-            .filter(|a| a.valid)
+            .filter(|a| a.valid_in(d.active_set))
             .map(|a| (a.user_id, a.alias.clone().unwrap_or_else(|| a.username.clone())))
             .collect()
     });
@@ -555,7 +668,7 @@ async fn resolve_link(state: S<'_>, input: String) -> Res<Target> {
 fn first_cookie(state: &AppState) -> Res<String> {
     let id = state
         .store
-        .read(|d| d.accounts.iter().find(|a| a.valid).map(|a| a.user_id))
+        .read(|d| d.accounts.iter().find(|a| a.valid_in(d.active_set)).map(|a| a.user_id))
         .ok_or("Add an account first")?;
     state.cookie(id)
 }
@@ -2481,6 +2594,11 @@ pub fn run() {
             webhook_test,
             island_stats,
             throttle_toggle,
+            sets_list,
+            set_create,
+            set_switch,
+            set_rename,
+            set_delete,
             launch_cancel,
             island_action,
             presence_list,

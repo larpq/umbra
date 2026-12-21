@@ -101,6 +101,15 @@ export default function App() {
     localStorage.setItem("selected", JSON.stringify(ids));
   }, []);
 
+  // Switching alt sets (here or from the island) changes every session.
+  useEffect(() => {
+    const un = listen("set-changed", () => reloadAccountsRef.current?.());
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  const reloadAccountsRef = useRef<(() => void) | null>(null);
+
   const reloadAccounts = useCallback(async () => {
     try {
       const list = await api.accounts();
@@ -115,6 +124,7 @@ export default function App() {
       toast(errText(e), "bad");
     }
   }, [toast]);
+  reloadAccountsRef.current = reloadAccounts;
 
   useEffect(() => {
     reloadAccounts();
@@ -306,7 +316,7 @@ function PlayAs() {
                   </div>
                   <div className="muted" style={{ fontSize: 11 }}>@{a.username}</div>
                 </span>
-                {!a.valid && <span className="badge bad">Expired</span>}
+                {!a.signed_in ? <span className="badge">Not in this set</span> : !a.valid && <span className="badge bad">Expired</span>}
               </button>
             );
           })}
